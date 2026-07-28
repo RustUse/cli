@@ -8,14 +8,17 @@ use anyhow::Result;
 use serde::Serialize;
 
 use crate::output::Output;
-use crate::rustuse::diagnostics::{DiagnosticIssueRef, FilteredDiagnostics, IssueFilter};
-use crate::rustuse::facade::codes::FacadeIssueBucket;
+use crate::rustuse::diagnostics::{
+    DiagnosticIssueRef, DiagnosticSurface, FilteredDiagnostics, IssueFilter,
+};
+use crate::rustuse::facade::codes::{FacadeIssueBucket, FacadeIssueCode};
 use crate::rustuse::facade::issue::FacadeIssueSeverity;
 use crate::rustuse::fleet::diagnostics::FleetDiagnostics;
 use crate::rustuse::fleet::discover::{FleetFacadeEntry, display_version};
 use crate::rustuse::report::markdown::{write_markdown_report, yes_no};
 
 const FLEET_REPORT_FILE_NAME: &str = "rustuse-fleet-report.md";
+const TOP_FACADE_OFFENDER_LIMIT: usize = 15;
 const TOP_MANIFEST_OFFENDER_LIMIT: usize = 15;
 
 #[derive(Debug, Serialize)]
@@ -32,8 +35,12 @@ struct FleetReportResponse {
     facades_missing_git: usize,
     child_crates: usize,
     manifests: usize,
+    issues: usize,
+    total_issues: usize,
     manifest_issues: usize,
     total_manifest_issues: usize,
+    fixable_issues: usize,
+    manual_review_issues: usize,
     errors: usize,
     warnings: usize,
     invalid_categories: usize,
@@ -45,11 +52,13 @@ pub(crate) fn generate_markdown_report(
     output: Output,
 ) -> Result<()> {
     let selected = FilteredDiagnostics::from_fleet(diagnostics, filter);
+    let selected_manifest_issues = manifest_issues(&selected.issues);
     let report = build_report(diagnostics, &selected, filter.is_active());
     let output_path = default_fleet_report_path(&diagnostics.fleet);
 
     write_markdown_report(&output_path, &report)?;
 
+    let fixable_issues = repairable_issue_count(&selected.issues);
     let response = FleetReportResponse {
         command: "fleet report",
         status: diagnostics.status().to_owned(),
@@ -63,17 +72,17 @@ pub(crate) fn generate_markdown_report(
         facades_missing_git: diagnostics.missing_facade_git_count(),
         child_crates: diagnostics.child_crate_count(),
         manifests: diagnostics.manifest_count(),
-        manifest_issues: selected.selected_issue_count(),
-        total_manifest_issues: selected.total_issue_count,
+        issues: selected.selected_issue_count(),
+        total_issues: selected.total_issue_count,
+        manifest_issues: selected_manifest_issues.len(),
+        total_manifest_issues: diagnostics.manifest_issue_count(),
+        fixable_issues,
+        manual_review_issues: selected
+            .selected_issue_count()
+            .saturating_sub(fixable_issues),
         errors: selected.error_count(),
         warnings: selected.warning_count(),
-        invalid_categories: selected
-            .issues
-            .iter()
-            .filter(|issue| {
-                issue.code == crate::rustuse::facade::codes::FacadeIssueCode::InvalidCategorySlug
-            })
-            .count(),
+        invalid_categories: invalid_category_count(&selected.issues),
     };
 
     render(output, &response)
@@ -95,8 +104,17 @@ fn render(output: Output, response: &FleetReportResponse) -> Result<()> {
     output.line(format!("errors: {}", response.errors))?;
     output.line(format!("warnings: {}", response.warnings))?;
     output.line(format!(
+        "issues: {}/{} selected",
+        response.issues, response.total_issues
+    ))?;
+    output.line(format!(
         "manifest issues: {}/{} selected",
         response.manifest_issues, response.total_manifest_issues
+    ))?;
+    output.line(format!("fixable issues: {}", response.fixable_issues))?;
+    output.line(format!(
+        "manual review issues: {}",
+        response.manual_review_issues
     ))?;
     output.line(format!("wrote: {}", response.output.display()))
 }
@@ -115,6 +133,8 @@ fn build_report(
     write_summary(&mut markdown, diagnostics, selected, filter_active);
     write_contents(&mut markdown);
     write_fleet_repositories(&mut markdown, diagnostics);
+    write_remediation_summary(&mut markdown, selected);
+    write_facade_health(&mut markdown, diagnostics, selected);
     write_manifest_health(&mut markdown, diagnostics, selected);
     write_facade_inventory(&mut markdown, diagnostics);
     write_notes(&mut markdown);
@@ -128,6 +148,12 @@ fn write_summary(
     selected: &FilteredDiagnostics<'_>,
     filter_active: bool,
 ) {
+    let selected_manifest_issues = manifest_issues(&selected.issues);
+    let fixable_issues = repairable_issue_count(&selected.issues);
+    let manual_review_issues = selected
+        .selected_issue_count()
+        .saturating_sub(fixable_issues);
+
     markdown.push_str("# RustUse Fleet Report\n\n");
     markdown.push_str("## Summary\n\n");
 
@@ -164,6 +190,11 @@ fn write_summary(
     );
     let _ = writeln!(
         markdown,
+        "- Facades inspected: `{}`",
+        diagnostics.inspected_facade_count()
+    );
+    let _ = writeln!(
+        markdown,
         "- Facades with `.git`: `{}`",
         diagnostics.facade_git_count()
     );
@@ -184,28 +215,44 @@ fn write_summary(
     );
     let _ = writeln!(
         markdown,
-        "- Cargo manifest issues: `{}` (`{}` error(s), `{}` warning(s))",
+        "- Issues: `{}` (`{}` error(s), `{}` warning(s))",
         selected.selected_issue_count(),
         selected.error_count(),
         selected.warning_count()
     );
+
+    if filter_active {
+        let _ = writeln!(markdown, "- Total issues: `{}`", selected.total_issue_count);
+    }
+
+    let _ = writeln!(
+        markdown,
+        "- Cargo manifest issues: `{}` (`{}` error(s), `{}` warning(s))",
+        selected_manifest_issues.len(),
+        error_count(&selected_manifest_issues),
+        warning_count(&selected_manifest_issues)
+    );
+
     if filter_active {
         let _ = writeln!(
             markdown,
             "- Total Cargo manifest issues: `{}`",
-            selected.total_issue_count
+            diagnostics.manifest_issue_count()
         );
     }
+
+    let _ = writeln!(
+        markdown,
+        "- Automatically repairable issues: `{fixable_issues}`"
+    );
+    let _ = writeln!(
+        markdown,
+        "- Manual review required: `{manual_review_issues}`"
+    );
     let _ = writeln!(
         markdown,
         "- Invalid crates.io category slugs: `{}`",
-        selected
-            .issues
-            .iter()
-            .filter(|issue| {
-                issue.code == crate::rustuse::facade::codes::FacadeIssueCode::InvalidCategorySlug
-            })
-            .count()
+        invalid_category_count(&selected.issues)
     );
     let _ = writeln!(markdown, "- Status: **{}**", diagnostics.status());
 
@@ -231,6 +278,16 @@ fn write_summary(
 fn write_contents(markdown: &mut String) {
     markdown.push_str("## Contents\n\n");
     markdown.push_str("- [Fleet Repositories](#fleet-repositories)\n");
+    markdown.push_str("- [Remediation Summary](#remediation-summary)\n");
+    markdown.push_str(
+        "  - [Automatically Repairable Issue Types](#automatically-repairable-issue-types)\n",
+    );
+    markdown.push_str("  - [Manual Review Issue Types](#manual-review-issue-types)\n");
+    markdown.push_str("- [Facade Diagnostic Health](#facade-diagnostic-health)\n");
+    markdown.push_str("  - [Fleet Issue Summary](#fleet-issue-summary)\n");
+    markdown.push_str("  - [Fleet Issue Area Summary](#fleet-issue-area-summary)\n");
+    markdown.push_str("  - [Facade Diagnostic Summary](#facade-diagnostic-summary)\n");
+    markdown.push_str("  - [Top Facade Offenders](#top-facade-offenders)\n");
     markdown.push_str("- [Cargo Manifest Health](#cargo-manifest-health)\n");
     markdown.push_str("  - [Manifest Issue Summary](#manifest-issue-summary)\n");
     markdown.push_str("  - [Manifest Shape Summary](#manifest-shape-summary)\n");
@@ -258,22 +315,93 @@ fn write_fleet_repositories(markdown: &mut String, diagnostics: &FleetDiagnostic
     markdown.push('\n');
 }
 
-fn write_manifest_health(
+fn write_remediation_summary(markdown: &mut String, selected: &FilteredDiagnostics<'_>) {
+    let fixable_issues = repairable_issue_count(&selected.issues);
+    let manual_review_issues = selected
+        .selected_issue_count()
+        .saturating_sub(fixable_issues);
+
+    markdown.push_str("## Remediation Summary\n\n");
+
+    if selected.issues.is_empty() {
+        markdown.push_str("- No required action.\n\n");
+        return;
+    }
+
+    let _ = writeln!(
+        markdown,
+        "- Automatically repairable: `{fixable_issues}` issue(s)."
+    );
+    let _ = writeln!(
+        markdown,
+        "- Manual review required: `{manual_review_issues}` issue(s)."
+    );
+
+    if selected.error_count() > 0 {
+        markdown.push_str("- Resolve errors before performing broad warning cleanup.\n");
+    }
+
+    markdown.push('\n');
+
+    write_repairability_issue_types(
+        markdown,
+        "### Automatically Repairable Issue Types",
+        &selected.issues,
+        true,
+    );
+    write_repairability_issue_types(
+        markdown,
+        "### Manual Review Issue Types",
+        &selected.issues,
+        false,
+    );
+}
+
+fn write_repairability_issue_types(
+    markdown: &mut String,
+    heading: &str,
+    issues: &[DiagnosticIssueRef<'_>],
+    repairable: bool,
+) {
+    let mut summary = BTreeMap::<FacadeIssueCode, usize>::new();
+
+    for issue in issues.iter().filter(|issue| issue.repairable == repairable) {
+        *summary.entry(issue.code).or_default() += 1;
+    }
+
+    markdown.push_str(heading);
+    markdown.push_str("\n\n");
+
+    if summary.is_empty() {
+        markdown.push_str("- None.\n\n");
+        return;
+    }
+
+    let mut rows = summary.into_iter().collect::<Vec<_>>();
+
+    rows.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+
+    markdown.push_str("| Code | Count |\n");
+    markdown.push_str("|---|---:|\n");
+
+    for (code, count) in rows {
+        let _ = writeln!(markdown, "| `{}` | {count} |", code.as_str());
+    }
+
+    markdown.push('\n');
+}
+
+fn write_facade_health(
     markdown: &mut String,
     diagnostics: &FleetDiagnostics,
     selected: &FilteredDiagnostics<'_>,
 ) {
-    markdown.push_str("## Cargo Manifest Health\n\n");
+    markdown.push_str("## Facade Diagnostic Health\n\n");
 
     let _ = writeln!(
         markdown,
         "- Facades inspected: `{}`",
-        diagnostics.manifests.len()
-    );
-    let _ = writeln!(
-        markdown,
-        "- Manifests inspected: `{}`",
-        diagnostics.manifest_count()
+        diagnostics.inspected_facade_count()
     );
     let _ = writeln!(
         markdown,
@@ -284,40 +412,95 @@ fn write_manifest_health(
     );
     let _ = writeln!(
         markdown,
-        "- Invalid crates.io category slugs: `{}`",
-        selected
-            .issues
-            .iter()
-            .filter(|issue| {
-                issue.code == crate::rustuse::facade::codes::FacadeIssueCode::InvalidCategorySlug
-            })
-            .count()
+        "- Automatically repairable: `{}`",
+        repairable_issue_count(&selected.issues)
+    );
+    let _ = writeln!(
+        markdown,
+        "- Manual review required: `{}`",
+        manual_review_issue_count(&selected.issues)
     );
 
     markdown.push('\n');
 
-    write_manifest_issue_summary(markdown, &selected.issues);
-    write_manifest_shape_summary(markdown, &selected.issues);
-    write_manifest_summary_by_facade(markdown, diagnostics, &selected.issues);
-    write_manifest_top_offenders(
+    write_issue_code_summary(markdown, "### Fleet Issue Summary", &selected.issues);
+    write_issue_bucket_summary(markdown, "### Fleet Issue Area Summary", &selected.issues);
+    write_facade_diagnostic_summary(markdown, diagnostics, &selected.issues);
+    write_facade_top_offenders(
         markdown,
         diagnostics,
         &selected.issues,
+        TOP_FACADE_OFFENDER_LIMIT,
+    );
+}
+
+fn write_manifest_health(
+    markdown: &mut String,
+    diagnostics: &FleetDiagnostics,
+    selected: &FilteredDiagnostics<'_>,
+) {
+    let selected_manifest_issues = manifest_issues(&selected.issues);
+
+    markdown.push_str("## Cargo Manifest Health\n\n");
+
+    let _ = writeln!(
+        markdown,
+        "- Facades inspected: `{}`",
+        diagnostics.inspected_facade_count()
+    );
+    let _ = writeln!(
+        markdown,
+        "- Manifests inspected: `{}`",
+        diagnostics.manifest_count()
+    );
+    let _ = writeln!(
+        markdown,
+        "- Issues: `{}` (`{}` error(s), `{}` warning(s))",
+        selected_manifest_issues.len(),
+        error_count(&selected_manifest_issues),
+        warning_count(&selected_manifest_issues)
+    );
+    let _ = writeln!(
+        markdown,
+        "- Invalid crates.io category slugs: `{}`",
+        invalid_category_count(&selected_manifest_issues)
+    );
+
+    markdown.push('\n');
+
+    write_issue_code_summary(
+        markdown,
+        "### Manifest Issue Summary",
+        &selected_manifest_issues,
+    );
+    write_issue_bucket_summary(
+        markdown,
+        "### Manifest Shape Summary",
+        &selected_manifest_issues,
+    );
+    write_manifest_summary_by_facade(markdown, diagnostics, &selected_manifest_issues);
+    write_manifest_top_offenders(
+        markdown,
+        diagnostics,
+        &selected_manifest_issues,
         TOP_MANIFEST_OFFENDER_LIMIT,
     );
 }
 
-fn write_manifest_issue_summary(markdown: &mut String, issues: &[DiagnosticIssueRef<'_>]) {
-    let mut summary =
-        BTreeMap::<(&'static str, crate::rustuse::facade::codes::FacadeIssueCode), usize>::new();
+fn write_issue_code_summary(
+    markdown: &mut String,
+    heading: &str,
+    issues: &[DiagnosticIssueRef<'_>],
+) {
+    if issues.is_empty() {
+        return;
+    }
+
+    let mut summary = BTreeMap::<(&'static str, FacadeIssueCode), usize>::new();
 
     for issue in issues {
         let key = (issue.severity.as_str(), issue.code);
         *summary.entry(key).or_default() += 1;
-    }
-
-    if summary.is_empty() {
-        return;
     }
 
     let mut rows = summary
@@ -333,7 +516,8 @@ fn write_manifest_issue_summary(markdown: &mut String, issues: &[DiagnosticIssue
             .then_with(|| left.1.cmp(&right.1))
     });
 
-    markdown.push_str("### Manifest Issue Summary\n\n");
+    markdown.push_str(heading);
+    markdown.push_str("\n\n");
     markdown.push_str("| Severity | Code | Count |\n");
     markdown.push_str("|---|---|---:|\n");
 
@@ -344,27 +528,131 @@ fn write_manifest_issue_summary(markdown: &mut String, issues: &[DiagnosticIssue
     markdown.push('\n');
 }
 
-fn write_manifest_shape_summary(markdown: &mut String, issues: &[DiagnosticIssueRef<'_>]) {
+fn write_issue_bucket_summary(
+    markdown: &mut String,
+    heading: &str,
+    issues: &[DiagnosticIssueRef<'_>],
+) {
+    if issues.is_empty() {
+        return;
+    }
+
     let mut buckets = BTreeMap::<FacadeIssueBucket, usize>::new();
 
     for issue in issues {
         *buckets.entry(issue.bucket()).or_default() += 1;
     }
 
-    if buckets.is_empty() {
-        return;
-    }
-
     let mut rows = buckets.into_iter().collect::<Vec<_>>();
 
     rows.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
 
-    markdown.push_str("### Manifest Shape Summary\n\n");
+    markdown.push_str(heading);
+    markdown.push_str("\n\n");
     markdown.push_str("| Shape Area | Issues |\n");
     markdown.push_str("|---|---:|\n");
 
     for (bucket, count) in rows {
         let _ = writeln!(markdown, "| {} | {count} |", bucket.as_str());
+    }
+
+    markdown.push('\n');
+}
+
+fn write_facade_diagnostic_summary(
+    markdown: &mut String,
+    diagnostics: &FleetDiagnostics,
+    issues: &[DiagnosticIssueRef<'_>],
+) {
+    markdown.push_str("### Facade Diagnostic Summary\n\n");
+    markdown.push_str(
+        "| Status | Facade | Manifests | Issues | Errors | Warnings | Automatic | Manual |\n",
+    );
+    markdown.push_str("|---|---|---:|---:|---:|---:|---:|---:|\n");
+
+    for facade in &diagnostics.facade_diagnostics {
+        let selected = issues_for_facade(issues, &facade.facade.name);
+        let errors = error_count(&selected);
+        let warnings = warning_count(&selected);
+        let automatic = repairable_issue_count(&selected);
+        let manual = selected.len().saturating_sub(automatic);
+
+        let _ = writeln!(
+            markdown,
+            "| {} | `{}` | {} | {} | {} | {} | {} | {} |",
+            issue_status(errors, warnings),
+            facade.facade.name,
+            facade.manifest.manifest_count(),
+            selected.len(),
+            errors,
+            warnings,
+            automatic,
+            manual
+        );
+    }
+
+    markdown.push('\n');
+}
+
+fn write_facade_top_offenders(
+    markdown: &mut String,
+    diagnostics: &FleetDiagnostics,
+    issues: &[DiagnosticIssueRef<'_>],
+    limit: usize,
+) {
+    let mut facades_with_issues = diagnostics
+        .facade_diagnostics
+        .iter()
+        .filter_map(|facade| {
+            let selected = issues_for_facade(issues, &facade.facade.name);
+
+            (!selected.is_empty()).then_some((facade, selected))
+        })
+        .collect::<Vec<_>>();
+
+    if facades_with_issues.is_empty() {
+        return;
+    }
+
+    facades_with_issues.sort_by(|left, right| {
+        right
+            .1
+            .len()
+            .cmp(&left.1.len())
+            .then_with(|| left.0.facade.name.cmp(&right.0.facade.name))
+    });
+
+    markdown.push_str("### Top Facade Offenders\n\n");
+
+    let _ = writeln!(
+        markdown,
+        "Showing the top {} facade(s) by total diagnostic issue count.",
+        limit.min(facades_with_issues.len())
+    );
+
+    markdown.push('\n');
+    markdown
+        .push_str("| Rank | Status | Facade | Issues | Errors | Warnings | Automatic | Manual |\n");
+    markdown.push_str("|---:|---|---|---:|---:|---:|---:|---:|\n");
+
+    for (index, (facade, selected)) in facades_with_issues.iter().take(limit).enumerate() {
+        let errors = error_count(selected);
+        let warnings = warning_count(selected);
+        let automatic = repairable_issue_count(selected);
+        let manual = selected.len().saturating_sub(automatic);
+
+        let _ = writeln!(
+            markdown,
+            "| {} | {} | `{}` | {} | {} | {} | {} | {} |",
+            index + 1,
+            issue_status(errors, warnings),
+            facade.facade.name,
+            selected.len(),
+            errors,
+            warnings,
+            automatic,
+            manual
+        );
     }
 
     markdown.push('\n');
@@ -379,36 +667,20 @@ fn write_manifest_summary_by_facade(
     markdown.push_str("| Status | Facade | Manifests | Errors | Warnings | Invalid Categories |\n");
     markdown.push_str("|---|---|---:|---:|---:|---:|\n");
 
-    for report in &diagnostics.manifests {
-        let selected = issues
-            .iter()
-            .filter(|issue| issue.facade_name == report.facade_name)
-            .collect::<Vec<_>>();
-        let errors = selected
-            .iter()
-            .filter(|issue| issue.severity == FacadeIssueSeverity::Error)
-            .count();
-        let warnings = selected.len().saturating_sub(errors);
-        let status = if errors > 0 {
-            "error"
-        } else if warnings > 0 {
-            "warning"
-        } else {
-            "ok"
-        };
+    for facade in &diagnostics.facade_diagnostics {
+        let selected = issues_for_facade(issues, &facade.facade.name);
+        let errors = error_count(&selected);
+        let warnings = warning_count(&selected);
+
         let _ = writeln!(
             markdown,
             "| {} | `{}` | {} | {} | {} | {} |",
-            status,
-            report.facade_name,
-            report.manifest_count(),
+            issue_status(errors, warnings),
+            facade.facade.name,
+            facade.manifest.manifest_count(),
             errors,
             warnings,
-            selected
-                .iter()
-                .filter(|issue| issue.code
-                    == crate::rustuse::facade::codes::FacadeIssueCode::InvalidCategorySlug)
-                .count()
+            invalid_category_count(&selected)
         );
     }
 
@@ -421,28 +693,26 @@ fn write_manifest_top_offenders(
     issues: &[DiagnosticIssueRef<'_>],
     limit: usize,
 ) {
-    let mut reports_with_issues = diagnostics
-        .manifests
+    let mut facades_with_issues = diagnostics
+        .facade_diagnostics
         .iter()
-        .filter_map(|report| {
-            let selected = issues
-                .iter()
-                .filter(|issue| issue.facade_name == report.facade_name)
-                .collect::<Vec<_>>();
-            (!selected.is_empty()).then_some((report, selected))
+        .filter_map(|facade| {
+            let selected = issues_for_facade(issues, &facade.facade.name);
+
+            (!selected.is_empty()).then_some((facade, selected))
         })
         .collect::<Vec<_>>();
 
-    if reports_with_issues.is_empty() {
+    if facades_with_issues.is_empty() {
         return;
     }
 
-    reports_with_issues.sort_by(|left, right| {
+    facades_with_issues.sort_by(|left, right| {
         right
             .1
             .len()
             .cmp(&left.1.len())
-            .then_with(|| left.0.facade_name.cmp(&right.0.facade_name))
+            .then_with(|| left.0.facade.name.cmp(&right.0.facade.name))
     });
 
     markdown.push_str("### Top Manifest Offenders\n\n");
@@ -450,7 +720,7 @@ fn write_manifest_top_offenders(
     let _ = writeln!(
         markdown,
         "Showing the top {} facade(s) by manifest issue count.",
-        limit.min(reports_with_issues.len())
+        limit.min(facades_with_issues.len())
     );
 
     markdown.push('\n');
@@ -459,28 +729,21 @@ fn write_manifest_top_offenders(
     );
     markdown.push_str("|---:|---|---|---:|---:|---:|---:|---:|\n");
 
-    for (index, (report, selected)) in reports_with_issues.iter().take(limit).enumerate() {
-        let errors = selected
-            .iter()
-            .filter(|issue| issue.severity == FacadeIssueSeverity::Error)
-            .count();
-        let warnings = selected.len().saturating_sub(errors);
-        let status = if errors > 0 { "error" } else { "warning" };
+    for (index, (facade, selected)) in facades_with_issues.iter().take(limit).enumerate() {
+        let errors = error_count(selected);
+        let warnings = warning_count(selected);
+
         let _ = writeln!(
             markdown,
             "| {} | {} | `{}` | {} | {} | {} | {} | {} |",
             index + 1,
-            status,
-            report.facade_name,
-            report.manifest_count(),
+            issue_status(errors, warnings),
+            facade.facade.name,
+            facade.manifest.manifest_count(),
             selected.len(),
             errors,
             warnings,
-            selected
-                .iter()
-                .filter(|issue| issue.code
-                    == crate::rustuse::facade::codes::FacadeIssueCode::InvalidCategorySlug)
-                .count()
+            invalid_category_count(selected)
         );
     }
 
@@ -514,13 +777,85 @@ fn display_markdown_version(facade: &FleetFacadeEntry) -> String {
     format!("`{}`", display_version(&facade.version))
 }
 
+fn manifest_issues<'a>(issues: &[DiagnosticIssueRef<'a>]) -> Vec<DiagnosticIssueRef<'a>> {
+    issues
+        .iter()
+        .copied()
+        .filter(|issue| issue.surface == DiagnosticSurface::Manifest)
+        .collect()
+}
+
+fn issues_for_facade<'a>(
+    issues: &[DiagnosticIssueRef<'a>],
+    facade_name: &str,
+) -> Vec<DiagnosticIssueRef<'a>> {
+    issues
+        .iter()
+        .copied()
+        .filter(|issue| issue.facade_name == facade_name)
+        .collect()
+}
+
+fn error_count(issues: &[DiagnosticIssueRef<'_>]) -> usize {
+    issues
+        .iter()
+        .filter(|issue| issue.severity == FacadeIssueSeverity::Error)
+        .count()
+}
+
+fn warning_count(issues: &[DiagnosticIssueRef<'_>]) -> usize {
+    issues
+        .iter()
+        .filter(|issue| issue.severity == FacadeIssueSeverity::Warning)
+        .count()
+}
+
+fn repairable_issue_count(issues: &[DiagnosticIssueRef<'_>]) -> usize {
+    issues.iter().filter(|issue| issue.repairable).count()
+}
+
+fn manual_review_issue_count(issues: &[DiagnosticIssueRef<'_>]) -> usize {
+    issues.len().saturating_sub(repairable_issue_count(issues))
+}
+
+fn invalid_category_count(issues: &[DiagnosticIssueRef<'_>]) -> usize {
+    issues
+        .iter()
+        .filter(|issue| issue.code == FacadeIssueCode::InvalidCategorySlug)
+        .count()
+}
+
+fn issue_status(errors: usize, warnings: usize) -> &'static str {
+    if errors > 0 {
+        "error"
+    } else if warnings > 0 {
+        "warning"
+    } else {
+        "ok"
+    }
+}
+
 fn write_notes(markdown: &mut String) {
     markdown.push_str("## Notes\n\n");
     markdown.push_str("- This report is generated from the local filesystem.\n");
-    markdown.push_str("- `use-*` directories are treated as facade candidates in the Fleet.\n");
+    markdown.push_str("- `use-*` directories are treated as facade candidates in the fleet.\n");
+    markdown.push_str(
+        "- Every facade is inspected with the same canonical diagnostics used by an individual facade report.\n",
+    );
+    markdown.push_str(
+        "- Full fleet issue totals include manifest, repository, tooling, CI/CD, release, documentation, and non-standard-path findings.\n",
+    );
+    markdown.push_str(
+        "- Cargo manifest totals are retained as a separate subset for manifest migration planning.\n",
+    );
+    markdown
+        .push_str("- An automatically repairable issue has a formal RustUse repair descriptor.\n");
+    markdown.push_str(
+        "- Manual-review totals include structural migrations and issues without a formal repair descriptor.\n",
+    );
     markdown.push_str("- A facade repository is expected to contain its own `.git` directory.\n");
     markdown.push_str(
-        "- `crates/` child counts only include direct child directories with `Cargo.toml`.\n",
+        "- `crates/` child counts exclude legacy same-named facade packages but manifest inspection still analyzes those packages for collisions.\n",
     );
     markdown.push_str(
         "- Manifest errors are treated as publish blockers because crates.io rejects invalid category slugs and other invalid Cargo metadata.\n",

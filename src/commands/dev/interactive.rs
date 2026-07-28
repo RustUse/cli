@@ -3,35 +3,53 @@
 //! This layer collects missing inputs and delegates to dev command
 //! implementations.
 
-use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::{io::IsTerminal, path::PathBuf};
 
 use anyhow::{Result, bail};
 use dialoguer::{Confirm, Input, Select, theme::ColorfulTheme};
 
-use crate::output::Output;
+use crate::{commands::DiagnosticFilterArgs, output::Output};
 
-use super::DevCommandContext;
-use super::fix;
-use super::inspect::{self, DevInspectArgs};
-use super::report::{self, DevReportArgs};
+use super::{
+    DevCommandContext,
+    check::{self, DevCheckArgs},
+    fix,
+    inspect::{self, DevInspectArgs},
+    new::{self, DevNewArgs},
+    report::{self, DevReportArgs},
+    setup::{self, DevSetupArgs},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DevMenuAction {
-    Report,
+    Check,
     Inspect,
     Fix,
+    Report,
+    Setup,
+    New,
     Exit,
 }
 
 impl DevMenuAction {
-    const ALL: [Self; 4] = [Self::Report, Self::Inspect, Self::Fix, Self::Exit];
+    const ALL: [Self; 7] = [
+        Self::Check,
+        Self::Inspect,
+        Self::Fix,
+        Self::Report,
+        Self::Setup,
+        Self::New,
+        Self::Exit,
+    ];
 
     const fn label(self) -> &'static str {
         match self {
-            Self::Report => "Generate a RustUse development report",
+            Self::Check => "Check a RustUse facade",
             Self::Inspect => "Inspect a RustUse facade",
             Self::Fix => "Fix a RustUse facade",
+            Self::Report => "Generate a RustUse development report",
+            Self::Setup => "Set up a RustUse development workspace",
+            Self::New => "Create a new RustUse facade repository",
             Self::Exit => "Exit",
         }
     }
@@ -46,6 +64,7 @@ pub(crate) fn run(output: Output, context: DevCommandContext) -> Result<()> {
     )?;
 
     let action = prompt_dev_menu_action()?;
+
     run_action(action, output, context)
 }
 
@@ -90,22 +109,23 @@ fn prompt_dev_menu_action() -> Result<DevMenuAction> {
 
 fn run_action(action: DevMenuAction, output: Output, context: DevCommandContext) -> Result<()> {
     match action {
-        DevMenuAction::Report => run_report(output, context),
+        DevMenuAction::Check => run_check(output),
         DevMenuAction::Inspect => run_inspect(output),
         DevMenuAction::Fix => run_fix(output),
+        DevMenuAction::Report => run_report(output, context),
+        DevMenuAction::Setup => run_setup(output),
+        DevMenuAction::New => run_new(output),
         DevMenuAction::Exit => Ok(()),
     }
 }
 
-fn run_report(output: Output, context: DevCommandContext) -> Result<()> {
-    report::run(
-        DevReportArgs {
-            path: prompt_path("Path to report", ".")?,
-            fleet: prompt_confirm("Generate a fleet report?", false)?,
-            filter: crate::commands::DiagnosticFilterArgs::default(),
+fn run_check(output: Output) -> Result<()> {
+    check::run(
+        DevCheckArgs {
+            path: prompt_path("Path to check", ".")?,
+            filter: DiagnosticFilterArgs::default(),
         },
         output,
-        context,
     )
 }
 
@@ -113,7 +133,7 @@ fn run_inspect(output: Output) -> Result<()> {
     inspect::run(
         DevInspectArgs {
             path: prompt_path("Path to inspect", ".")?,
-            filter: crate::commands::DiagnosticFilterArgs::default(),
+            filter: DiagnosticFilterArgs::default(),
         },
         output,
     )
@@ -125,6 +145,36 @@ fn run_fix(output: Output) -> Result<()> {
     let write = prompt_confirm("Write changes?", false)?;
 
     fix::run_with_targets(&path, targets, write, output)
+}
+
+fn run_report(output: Output, context: DevCommandContext) -> Result<()> {
+    report::run(
+        DevReportArgs {
+            path: prompt_path("Path to report", ".")?,
+            fleet: prompt_confirm("Generate a fleet report?", false)?,
+            filter: DiagnosticFilterArgs::default(),
+        },
+        output,
+        context,
+    )
+}
+
+fn run_setup(output: Output) -> Result<()> {
+    setup::run(
+        DevSetupArgs {
+            path: prompt_path("Path to RustUse development workspace", ".")?,
+        },
+        output,
+    )
+}
+
+fn run_new(output: Output) -> Result<()> {
+    new::run(
+        DevNewArgs {
+            path: prompt_path("Path for new facade repository", ".")?,
+        },
+        output,
+    )
 }
 
 fn prompt_path(prompt: &str, default: &str) -> Result<PathBuf> {
@@ -160,7 +210,24 @@ mod tests {
     #[test]
     fn dev_menu_labels_are_non_empty_and_unique() {
         let labels = DevMenuAction::ALL.map(DevMenuAction::label);
+
         assert_labels_are_valid(&labels);
+    }
+
+    #[test]
+    fn dev_menu_exposes_all_current_dev_commands() {
+        assert_eq!(
+            DevMenuAction::ALL,
+            [
+                DevMenuAction::Check,
+                DevMenuAction::Inspect,
+                DevMenuAction::Fix,
+                DevMenuAction::Report,
+                DevMenuAction::Setup,
+                DevMenuAction::New,
+                DevMenuAction::Exit,
+            ]
+        );
     }
 
     #[test]
@@ -200,6 +267,7 @@ mod tests {
         assert!(labels.iter().all(|label| !label.trim().is_empty()));
 
         let unique: HashSet<_> = labels.iter().copied().collect();
+
         assert_eq!(unique.len(), labels.len());
     }
 }

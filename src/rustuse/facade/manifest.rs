@@ -63,20 +63,6 @@ impl FacadeManifestReport {
             .map(ManifestFileReport::issue_count)
             .sum()
     }
-
-    pub(crate) fn error_count(&self) -> usize {
-        self.manifests
-            .iter()
-            .map(ManifestFileReport::error_count)
-            .sum()
-    }
-
-    pub(crate) fn warning_count(&self) -> usize {
-        self.manifests
-            .iter()
-            .map(ManifestFileReport::warning_count)
-            .sum()
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -400,7 +386,15 @@ fn analyze_workspace_table(
     }
 
     validate_workspace_members(workspace, report);
-    validate_workspace_default_members(workspace, report);
+
+    if manifest
+        .get("package")
+        .and_then(toml::Value::as_table)
+        .is_some()
+    {
+        validate_workspace_default_members(workspace, report);
+    }
+
     validate_workspace_dependencies(workspace, crate_infos, report);
     validate_workspace_lints(workspace, report);
 

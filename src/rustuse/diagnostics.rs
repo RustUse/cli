@@ -4,7 +4,6 @@ use std::path::Path;
 use crate::rustuse::facade::codes::{FacadeIssueBucket, FacadeIssueCode};
 use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
 use crate::rustuse::facade::issue::{FacadeIssue, FacadeIssueSeverity, FacadeIssueSurface};
-use crate::rustuse::facade::manifest::{ManifestIssue, ManifestIssueSeverity};
 use crate::rustuse::fleet::diagnostics::FleetDiagnostics;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -71,21 +70,6 @@ impl<'a> DiagnosticIssueRef<'a> {
         }
     }
 
-    fn from_manifest(facade_name: &'a str, path: &'a Path, issue: &'a ManifestIssue) -> Self {
-        Self {
-            code: issue.code,
-            severity: match issue.severity {
-                ManifestIssueSeverity::Error => FacadeIssueSeverity::Error,
-                ManifestIssueSeverity::Warning => FacadeIssueSeverity::Warning,
-            },
-            message: &issue.message,
-            path: Some(path),
-            facade_name,
-            surface: DiagnosticSurface::Manifest,
-            repairable: issue.repair.is_some(),
-        }
-    }
-
     pub(crate) const fn bucket(self) -> FacadeIssueBucket {
         self.code.bucket()
     }
@@ -114,25 +98,20 @@ impl<'a> FilteredDiagnostics<'a> {
 
     pub(crate) fn from_fleet(diagnostics: &'a FleetDiagnostics, filter: &IssueFilter) -> Self {
         let issues = diagnostics
-            .manifests
+            .facade_diagnostics
             .iter()
             .flat_map(|facade| {
-                facade.manifests.iter().flat_map(move |manifest| {
-                    manifest.issues.iter().map(move |issue| {
-                        DiagnosticIssueRef::from_manifest(
-                            &facade.facade_name,
-                            &manifest.path,
-                            issue,
-                        )
-                    })
-                })
+                facade
+                    .issues
+                    .iter()
+                    .map(move |issue| DiagnosticIssueRef::from_facade(&facade.facade.name, issue))
             })
             .filter(|issue| filter.matches(issue.code, issue.severity, issue.repairable))
             .collect();
 
         Self {
             issues,
-            total_issue_count: diagnostics.manifest_issue_count(),
+            total_issue_count: diagnostics.issue_count(),
         }
     }
 
@@ -175,6 +154,7 @@ mod tests {
             minimum_severity: Some(FacadeIssueSeverity::Warning),
             ..IssueFilter::default()
         };
+
         assert!(warning_filter.matches(
             FacadeIssueCode::MissingWorkspaceDefaultMembers,
             FacadeIssueSeverity::Error,
@@ -190,6 +170,7 @@ mod tests {
             minimum_severity: Some(FacadeIssueSeverity::Error),
             ..IssueFilter::default()
         };
+
         assert!(error_filter.matches(
             FacadeIssueCode::MissingWorkspaceDefaultMembers,
             FacadeIssueSeverity::Error,

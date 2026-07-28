@@ -2,12 +2,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use crate::rustuse::facade::manifest::FacadeManifestReport;
+use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
 use crate::rustuse::fleet::discover::{
     FleetFacadeEntry, FleetRepoEntry, discover_facades, discover_fleet_repos, resolve_existing_path,
 };
 use crate::rustuse::fleet::inspect::{RootSummary, display_name, inspect_root};
-use crate::rustuse::fleet::manifest::analyze_fleet_manifests;
+use crate::rustuse::fleet::manifest::analyze_fleet_facades;
 
 #[derive(Debug)]
 pub(crate) struct FleetDiagnostics {
@@ -16,7 +16,7 @@ pub(crate) struct FleetDiagnostics {
     root_summary: RootSummary,
     pub(crate) repos: Vec<FleetRepoEntry>,
     pub(crate) facades: Vec<FleetFacadeEntry>,
-    pub(crate) manifests: Vec<FacadeManifestReport>,
+    pub(crate) facade_diagnostics: Vec<FacadeDiagnostics>,
 }
 
 impl FleetDiagnostics {
@@ -26,7 +26,7 @@ impl FleetDiagnostics {
         let root_summary = inspect_root(&fleet)?;
         let repos = discover_fleet_repos(&fleet);
         let facades = discover_facades(&fleet)?;
-        let manifests = analyze_fleet_manifests(&fleet, &facades)?;
+        let facade_diagnostics = analyze_fleet_facades(&fleet, &facades)?;
 
         Ok(Self {
             fleet,
@@ -34,12 +34,12 @@ impl FleetDiagnostics {
             root_summary,
             repos,
             facades,
-            manifests,
+            facade_diagnostics,
         })
     }
 
     pub(crate) fn status(&self) -> &'static str {
-        if self.manifest_error_count() > 0 {
+        if self.error_count() > 0 {
             "error"
         } else if self.has_warning() {
             "warning"
@@ -50,6 +50,10 @@ impl FleetDiagnostics {
 
     pub(crate) fn facade_count(&self) -> usize {
         self.root_summary.use_dir_count
+    }
+
+    pub(crate) fn inspected_facade_count(&self) -> usize {
+        self.facade_diagnostics.len()
     }
 
     pub(crate) fn facade_git_count(&self) -> usize {
@@ -87,30 +91,37 @@ impl FleetDiagnostics {
     }
 
     pub(crate) fn manifest_count(&self) -> usize {
-        self.manifests
+        self.facade_diagnostics
             .iter()
-            .map(FacadeManifestReport::manifest_count)
+            .map(|diagnostics| diagnostics.manifest.manifest_count())
             .sum()
     }
 
     pub(crate) fn manifest_issue_count(&self) -> usize {
-        self.manifests
+        self.facade_diagnostics
             .iter()
-            .map(FacadeManifestReport::issue_count)
+            .map(|diagnostics| diagnostics.manifest.issue_count())
             .sum()
     }
 
-    pub(crate) fn manifest_error_count(&self) -> usize {
-        self.manifests
+    pub(crate) fn issue_count(&self) -> usize {
+        self.facade_diagnostics
             .iter()
-            .map(FacadeManifestReport::error_count)
+            .map(|diagnostics| diagnostics.issues.len())
             .sum()
     }
 
-    pub(crate) fn manifest_warning_count(&self) -> usize {
-        self.manifests
+    pub(crate) fn error_count(&self) -> usize {
+        self.facade_diagnostics
             .iter()
-            .map(FacadeManifestReport::warning_count)
+            .map(FacadeDiagnostics::error_count)
+            .sum()
+    }
+
+    pub(crate) fn warning_count(&self) -> usize {
+        self.facade_diagnostics
+            .iter()
+            .map(FacadeDiagnostics::warning_count)
             .sum()
     }
 
@@ -120,6 +131,6 @@ impl FleetDiagnostics {
             || self.missing_fleet_repo_count() > 0
             || self.facade_count() == 0
             || self.missing_facade_git_count() > 0
-            || self.manifest_warning_count() > 0
+            || self.warning_count() > 0
     }
 }
