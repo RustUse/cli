@@ -9,6 +9,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::output::Output;
+use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
 
 mod apply;
 mod manifest;
@@ -29,10 +30,98 @@ pub(crate) fn run(
     options: FacadeFixOptions,
     output: Output,
 ) -> Result<FacadeFixSummary> {
-    let fix_plan = plan::build_plan(root, &options)?;
+    let diagnostics = FacadeDiagnostics::inspect(root)?;
+    let fix_plan = plan::build_plan(&diagnostics, &options)?;
     let summary = apply::apply_plan(&fix_plan, options.mode)?;
 
     render::write_summary(&output, options.mode, &fix_plan, &summary)?;
 
     Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+    use crate::rustuse::facade::codes::FacadeIssueCode;
+    use crate::rustuse::facade::fix::model::FacadeFixTarget;
+
+    struct TestFacade {
+        root: PathBuf,
+    }
+
+    impl TestFacade {
+        fn new(name: &str, manifest: &str) -> Self {
+            static COUNTER: AtomicU32 = AtomicU32::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "use-{name}-{}-{}",
+                std::process::id(),
+                COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(root.join("crates")).expect("failed to create test facade");
+            fs::write(root.join("Cargo.toml"), manifest).expect("failed to write test manifest");
+            Self { root }
+        }
+    }
+
+    impl Drop for TestFacade {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn planner_source_issues_match_selected_repair_descriptors() {
+        let facade = TestFacade::new(
+            "parity",
+            "[package]\nname = \"use-parity\"\nversion = \"0.1.0\"\n\n[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n",
+        );
+        let diagnostics = FacadeDiagnostics::inspect(&facade.root).expect("analysis should work");
+        let options = FacadeFixOptions::new(FixMode::DryRun).with_target(FacadeFixTarget::Issue(
+            FacadeIssueCode::MissingWorkspaceDefaultMembers,
+        ));
+        let plan = plan::build_plan(&diagnostics, &options).expect("planning should work");
+        let selected = diagnostics
+            .issues
+            .iter()
+            .filter(|issue| {
+                issue.code == FacadeIssueCode::MissingWorkspaceDefaultMembers
+                    && issue.repair.is_some()
+            })
+            .count();
+
+        assert_eq!(plan.source_issues.len(), selected);
+        assert_eq!(plan.source_issues.len(), 1);
+    }
+
+    #[test]
+    fn apply_rejects_a_manifest_changed_after_planning() {
+        let facade = TestFacade::new(
+            "stale",
+            "[package]\nname = \"use-stale\"\nversion = \"0.1.0\"\n\n[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n",
+        );
+        let diagnostics = FacadeDiagnostics::inspect(&facade.root).expect("analysis should work");
+        let options = FacadeFixOptions::new(FixMode::Write).with_target(FacadeFixTarget::Issue(
+            FacadeIssueCode::MissingWorkspaceDefaultMembers,
+        ));
+        let plan = plan::build_plan(&diagnostics, &options).expect("planning should work");
+        let manifest_path = facade.root.join("Cargo.toml");
+        fs::write(
+            &manifest_path,
+            "[package]\nname = \"use-stale\"\nversion = \"0.1.1\"\n",
+        )
+        .expect("failed to change manifest after planning");
+
+        let error = apply::apply_plan(&plan, FixMode::Write)
+            .expect_err("stale repair plan should be rejected");
+        assert!(error.to_string().contains("changed after planning"));
+        assert!(
+            !fs::read_to_string(manifest_path)
+                .expect("failed to read stale manifest")
+                .contains("default-members")
+        );
+    }
 }

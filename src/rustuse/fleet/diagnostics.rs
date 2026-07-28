@@ -114,13 +114,6 @@ impl FleetDiagnostics {
             .sum()
     }
 
-    pub(crate) fn invalid_category_count(&self) -> usize {
-        self.manifests
-            .iter()
-            .map(FacadeManifestReport::invalid_category_count)
-            .sum()
-    }
-
     fn has_warning(&self) -> bool {
         !self.has_cli()
             || !self.has_docs()

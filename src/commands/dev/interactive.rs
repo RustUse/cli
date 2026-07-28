@@ -12,7 +12,7 @@ use dialoguer::{Confirm, Input, Select, theme::ColorfulTheme};
 use crate::output::Output;
 
 use super::DevCommandContext;
-use super::fix::{self, DevFixArgs};
+use super::fix;
 use super::inspect::{self, DevInspectArgs};
 use super::report::{self, DevReportArgs};
 
@@ -102,6 +102,7 @@ fn run_report(output: Output, context: DevCommandContext) -> Result<()> {
         DevReportArgs {
             path: prompt_path("Path to report", ".")?,
             fleet: prompt_confirm("Generate a fleet report?", false)?,
+            filter: crate::commands::DiagnosticFilterArgs::default(),
         },
         output,
         context,
@@ -112,6 +113,7 @@ fn run_inspect(output: Output) -> Result<()> {
     inspect::run(
         DevInspectArgs {
             path: prompt_path("Path to inspect", ".")?,
+            filter: crate::commands::DiagnosticFilterArgs::default(),
         },
         output,
     )
@@ -122,15 +124,7 @@ fn run_fix(output: Output) -> Result<()> {
     let targets = fix::select_targets_interactively()?;
     let write = prompt_confirm("Write changes?", false)?;
 
-    fix::run(
-        DevFixArgs {
-            path,
-            all: false,
-            codes: targets,
-            write,
-        },
-        output,
-    )
+    fix::run_with_targets(&path, targets, write, output)
 }
 
 fn prompt_path(prompt: &str, default: &str) -> Result<PathBuf> {

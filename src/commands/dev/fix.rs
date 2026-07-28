@@ -9,6 +9,7 @@ use dialoguer::{MultiSelect, theme::ColorfulTheme};
 
 use crate::{
     output::Output,
+    rustuse::facade::codes::FacadeIssueCode,
     rustuse::facade::fix::{self, FacadeFixGroup, FacadeFixOptions, FacadeFixTarget, FixMode},
 };
 
@@ -56,10 +57,10 @@ pub struct DevFixArgs {
     pub path: PathBuf,
 
     /// Repair every supported rule.
-    #[arg(long, conflicts_with = "codes")]
+    #[arg(long, conflicts_with_all = ["codes", "groups"])]
     pub all: bool,
 
-    /// Restrict repairs to an issue code or repair group.
+    /// Restrict repairs to a stable issue code.
     ///
     /// May be supplied multiple times. When neither `--code` nor `--all`
     /// is supplied, an interactive repair-group selector is shown.
@@ -68,7 +69,15 @@ pub struct DevFixArgs {
         value_name = "CODE",
         action = ArgAction::Append
     )]
-    pub codes: Vec<FacadeFixTarget>,
+    pub codes: Vec<FacadeIssueCode>,
+
+    /// Restrict repairs to a repair group.
+    #[arg(
+        long = "group",
+        value_name = "GROUP",
+        action = ArgAction::Append
+    )]
+    pub groups: Vec<FacadeFixGroup>,
 
     /// Write the planned repairs.
     ///
@@ -80,7 +89,16 @@ pub struct DevFixArgs {
 pub fn run(args: DevFixArgs, output: Output) -> Result<()> {
     let targets = resolve_targets(&args)?;
 
-    let mode = if args.write {
+    run_with_targets(&args.path, targets, args.write, output)
+}
+
+pub(crate) fn run_with_targets(
+    path: &std::path::Path,
+    targets: Vec<FacadeFixTarget>,
+    write: bool,
+    output: Output,
+) -> Result<()> {
+    let mode = if write {
         FixMode::Write
     } else {
         FixMode::DryRun
@@ -92,7 +110,7 @@ pub fn run(args: DevFixArgs, output: Output) -> Result<()> {
             options.with_target(target)
         });
 
-    fix::run(&args.path, options, output)?;
+    fix::run(path, options, output)?;
 
     Ok(())
 }
@@ -102,8 +120,16 @@ fn resolve_targets(args: &DevFixArgs) -> Result<Vec<FacadeFixTarget>> {
         return Ok(Vec::new());
     }
 
-    if !args.codes.is_empty() {
-        return Ok(deduplicate_targets(&args.codes));
+    if !args.codes.is_empty() || !args.groups.is_empty() {
+        let targets = args
+            .codes
+            .iter()
+            .copied()
+            .map(FacadeFixTarget::Issue)
+            .chain(args.groups.iter().copied().map(FacadeFixTarget::Group))
+            .collect::<Vec<_>>();
+
+        return Ok(deduplicate_targets(&targets));
     }
 
     select_targets_interactively()

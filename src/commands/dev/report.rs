@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::Args;
 
+use crate::commands::DiagnosticFilterArgs;
 use crate::output::Output;
 use crate::rustuse::report::generate::generate_report;
 use crate::rustuse::report::subject::ReportSubject;
@@ -16,6 +17,9 @@ pub struct DevReportArgs {
     /// Treat PATH as a RustUse fleet root containing many use-* repositories.
     #[arg(long)]
     pub fleet: bool,
+
+    #[command(flatten)]
+    pub(crate) filter: DiagnosticFilterArgs,
 }
 
 pub(crate) fn run(
@@ -29,5 +33,5 @@ pub(crate) fn run(
         ReportSubject::Facade
     };
 
-    generate_report(&args.path, subject, output)
+    generate_report(&args.path, subject, &args.filter.issue_filter(), output)
 }

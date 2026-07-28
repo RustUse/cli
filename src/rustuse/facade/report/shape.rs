@@ -87,5 +87,6 @@ const fn is_shape_issue(code: FacadeIssueCode) -> bool {
             | FacadeIssueCode::MissingPackage
             | FacadeIssueCode::MissingCratesDirectory
             | FacadeIssueCode::MissingChildCrates
+            | FacadeIssueCode::FacadeChildNameCollision
     )
 }

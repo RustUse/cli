@@ -446,6 +446,7 @@ fn run_ci(output: Output) -> Result<()> {
                 path: prompt_path("Path to validate", ".")?,
                 kind: CheckKind::Auto,
                 deny_warnings: prompt_confirm("Fail when warnings are found?", false)?,
+                filter: crate::commands::DiagnosticFilterArgs::default(),
             }),
         },
         output,

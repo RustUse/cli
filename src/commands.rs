@@ -2,8 +2,11 @@
 //! their command adapters.
 
 use anyhow::Result;
-use clap::{Args, Subcommand};
+use clap::{ArgAction, Args, Subcommand};
 
+use crate::rustuse::diagnostics::IssueFilter;
+use crate::rustuse::facade::codes::{FacadeIssueBucket, FacadeIssueCode};
+use crate::rustuse::facade::issue::FacadeIssueSeverity;
 use crate::{cli::Cli, output::Output};
 
 pub mod add;
@@ -91,6 +94,36 @@ pub struct NamedCommandArgs {
     /// RustUse crate, primitive, facade, or package name.
     #[arg(value_name = "NAME")]
     pub name: String,
+}
+
+#[derive(Clone, Debug, Default, Args)]
+pub(crate) struct DiagnosticFilterArgs {
+    /// Restrict diagnostics to one or more stable issue codes.
+    #[arg(long = "code", value_name = "CODE", action = ArgAction::Append)]
+    codes: Vec<FacadeIssueCode>,
+
+    /// Restrict diagnostics to one or more issue buckets.
+    #[arg(long = "bucket", value_name = "BUCKET", action = ArgAction::Append)]
+    buckets: Vec<FacadeIssueBucket>,
+
+    /// Minimum diagnostic severity to include.
+    #[arg(long = "severity", value_name = "SEVERITY")]
+    minimum_severity: Option<FacadeIssueSeverity>,
+
+    /// Include only issues with a deterministic repair descriptor.
+    #[arg(long)]
+    fixable: bool,
+}
+
+impl DiagnosticFilterArgs {
+    pub(crate) fn issue_filter(&self) -> IssueFilter {
+        IssueFilter {
+            codes: self.codes.iter().copied().collect(),
+            buckets: self.buckets.iter().copied().collect(),
+            minimum_severity: self.minimum_severity,
+            fixable_only: self.fixable,
+        }
+    }
 }
 
 /// Routes parsed CLI arguments to a command or the guided interactive menu.

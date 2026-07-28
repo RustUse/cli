@@ -8,7 +8,9 @@ use crate::rustuse::adapter::gitlab::{GitLabReport, inspect_gitlab};
 use crate::rustuse::facade::codes::FacadeIssueCode;
 use crate::rustuse::facade::discover::{FacadeInfo, discover_facade};
 use crate::rustuse::facade::inspect::{FacadeRepositoryReport, inspect_facade_repository};
-use crate::rustuse::facade::issue::{FacadeFixKind, FacadeIssue, FacadeIssueSeverity};
+use crate::rustuse::facade::issue::{
+    FacadeIssue, FacadeIssueSeverity, FacadeIssueSurface, FacadeRepairDescriptor,
+};
 use crate::rustuse::facade::layout::MAKEFILE;
 use crate::rustuse::facade::manifest::{
     FacadeManifestReport, ManifestFileReport, ManifestIssueSeverity,
@@ -103,10 +105,6 @@ impl FacadeDiagnostics {
             ))
     }
 
-    pub(crate) fn issue_count(&self) -> usize {
-        self.issues.len()
-    }
-
     pub(crate) fn error_count(&self) -> usize {
         self.issues
             .iter()
@@ -119,17 +117,6 @@ impl FacadeDiagnostics {
             .iter()
             .filter(|issue| issue.severity == FacadeIssueSeverity::Warning)
             .count()
-    }
-
-    pub(crate) fn fixable_count(&self) -> usize {
-        self.issues
-            .iter()
-            .filter(|issue| issue.fix.is_some())
-            .count()
-    }
-
-    pub(crate) fn fixable_issues(&self) -> impl Iterator<Item = &FacadeIssue> {
-        self.issues.iter().filter(|issue| issue.fix.is_some())
     }
 
     pub(crate) fn child_crate_rows(&self) -> Vec<FacadeChildCrateRow> {
@@ -188,21 +175,12 @@ impl FacadeDiagnostics {
             );
         }
 
-        if !self.facade.has_manifest() {
-            self.push_error(
-                FacadeIssueCode::MissingRootManifest,
-                Some(self.facade.root.join("Cargo.toml")),
-                "Add the facade root `Cargo.toml`.",
-                None,
-            );
-        }
-
         if !self.facade.has_crates_dir() {
             self.push_warning(
                 FacadeIssueCode::MissingCratesDirectory,
                 Some(self.facade.root.join("crates")),
                 "Add the facade `crates/` directory.",
-                Some(FacadeFixKind::RestoreStandardDirectory),
+                None,
             );
         }
 
@@ -240,7 +218,7 @@ impl FacadeDiagnostics {
                 FacadeIssueCode::MissingRequiredFile,
                 Some(path),
                 message,
-                Some(FacadeFixKind::RestoreStandardFile),
+                None,
             );
         }
 
@@ -248,6 +226,7 @@ impl FacadeDiagnostics {
             .repository
             .missing_required_directories()
             .into_iter()
+            .filter(|check| !specialized_paths.contains(Path::new(check.path)))
             .map(|check| {
                 (
                     self.facade.root.join(check.path),
@@ -264,7 +243,7 @@ impl FacadeDiagnostics {
                 FacadeIssueCode::MissingRequiredDirectory,
                 Some(path),
                 message,
-                Some(FacadeFixKind::RestoreStandardDirectory),
+                None,
             );
         }
     }
@@ -286,6 +265,13 @@ impl FacadeDiagnostics {
                     .iter()
                     .map(|check| PathBuf::from(check.path.as_str())),
             )
+            .chain(
+                self.github_workflows
+                    .required_surface
+                    .iter()
+                    .chain(self.github_workflows.required_workflows.iter())
+                    .map(|check| PathBuf::from(check.path.as_str())),
+            )
             .collect()
     }
 
@@ -296,23 +282,26 @@ impl FacadeDiagnostics {
             .iter()
             .flat_map(|manifest| {
                 manifest.issues.iter().map(|issue| {
-                    let fix = manifest_issue_fix(issue.code);
+                    let repair = issue.repair.map(|mutation| {
+                        FacadeRepairDescriptor::manifest(manifest.path.clone(), mutation)
+                    });
 
                     (
                         manifest.path.clone(),
                         facade_severity(issue.severity),
                         issue.code,
                         issue.message.clone(),
-                        fix,
+                        repair,
                     )
                 })
             })
             .collect::<Vec<_>>();
 
-        for (path, severity, code, message, fix) in manifest_issues {
-            let issue = FacadeIssue::new(severity, code, Some(path), message);
+        for (path, severity, code, message, repair) in manifest_issues {
+            let issue = FacadeIssue::new(severity, code, Some(path), message)
+                .with_surface(FacadeIssueSurface::Manifest);
 
-            self.push_issue_with_fix(issue, fix);
+            self.push_issue_with_repair(issue, repair);
         }
     }
 
@@ -331,7 +320,7 @@ impl FacadeDiagnostics {
                         FacadeIssueCode::MissingPackageReadmeFile,
                         crate_info.readme_path.clone(),
                         format!("Add `README.md` for crate `{}`.", crate_info.name),
-                        Some(FacadeFixKind::RestoreStandardFile),
+                        None,
                     ));
                 }
 
@@ -340,7 +329,7 @@ impl FacadeDiagnostics {
                         FacadeIssueCode::MissingCrateLib,
                         crate_info.lib_path.clone(),
                         format!("Add `src/lib.rs` for crate `{}`.", crate_info.name),
-                        Some(FacadeFixKind::RestoreStandardFile),
+                        None,
                     ));
                 }
 
@@ -349,7 +338,7 @@ impl FacadeDiagnostics {
                         FacadeIssueCode::MissingFacadePrelude,
                         crate_info.prelude_path,
                         "Add facade `src/prelude.rs`.".to_owned(),
-                        Some(FacadeFixKind::RestoreStandardFile),
+                        None,
                     ));
                 }
 
@@ -381,7 +370,7 @@ impl FacadeDiagnostics {
                 FacadeIssueCode::MissingToolingSurface,
                 Some(path),
                 message,
-                Some(FacadeFixKind::RestoreStandardFile),
+                None,
             );
         }
     }
@@ -404,7 +393,7 @@ impl FacadeDiagnostics {
                 FacadeIssueCode::MissingGithubCiCdSurface,
                 Some(path),
                 message,
-                Some(FacadeFixKind::RestoreGithubWorkflow),
+                None,
             );
         }
     }
@@ -428,7 +417,7 @@ impl FacadeDiagnostics {
                 FacadeIssueCode::MissingReleaseSurface,
                 Some(path),
                 message,
-                Some(FacadeFixKind::RestoreStandardFile),
+                None,
             );
         }
 
@@ -453,7 +442,7 @@ impl FacadeDiagnostics {
                 FacadeIssueCode::MissingReleaseCiSurface,
                 Some(path),
                 message,
-                Some(FacadeFixKind::RestoreGithubWorkflow),
+                None,
             );
         }
     }
@@ -472,24 +461,8 @@ impl FacadeDiagnostics {
             .collect::<Vec<_>>();
 
         for (path, message) in present_non_standard_paths {
-            self.push_warning(
-                FacadeIssueCode::NonStandardPath,
-                Some(path),
-                message,
-                Some(FacadeFixKind::RemoveNonStandardPath),
-            );
+            self.push_warning(FacadeIssueCode::NonStandardPath, Some(path), message, None);
         }
-    }
-
-    fn push_error(
-        &mut self,
-        code: FacadeIssueCode,
-        path: Option<PathBuf>,
-        message: impl Into<String>,
-        fix: Option<FacadeFixKind>,
-    ) {
-        let issue = FacadeIssue::error(code, path, message);
-        self.push_issue_with_fix(issue, fix);
     }
 
     fn push_warning(
@@ -497,15 +470,19 @@ impl FacadeDiagnostics {
         code: FacadeIssueCode,
         path: Option<PathBuf>,
         message: impl Into<String>,
-        fix: Option<FacadeFixKind>,
+        repair: Option<FacadeRepairDescriptor>,
     ) {
         let issue = FacadeIssue::warning(code, path, message);
-        self.push_issue_with_fix(issue, fix);
+        self.push_issue_with_repair(issue, repair);
     }
 
-    fn push_issue_with_fix(&mut self, issue: FacadeIssue, fix: Option<FacadeFixKind>) {
-        let issue = match fix {
-            Some(fix) => issue.with_fix(fix),
+    fn push_issue_with_repair(
+        &mut self,
+        issue: FacadeIssue,
+        repair: Option<FacadeRepairDescriptor>,
+    ) {
+        let issue = match repair {
+            Some(repair) => issue.with_repair(repair),
             None => issue,
         };
 
@@ -535,12 +512,5 @@ const fn facade_severity(severity: ManifestIssueSeverity) -> FacadeIssueSeverity
     match severity {
         ManifestIssueSeverity::Error => FacadeIssueSeverity::Error,
         ManifestIssueSeverity::Warning => FacadeIssueSeverity::Warning,
-    }
-}
-
-const fn manifest_issue_fix(code: FacadeIssueCode) -> Option<FacadeFixKind> {
-    match code {
-        FacadeIssueCode::MissingLintsWorkspace => Some(FacadeFixKind::AddWorkspaceLints),
-        _ => None,
     }
 }

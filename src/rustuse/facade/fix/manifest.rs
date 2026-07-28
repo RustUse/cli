@@ -3,7 +3,6 @@
 //! This module performs TOML parsing and transformation only. It does not
 //! write files or produce terminal output.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -79,87 +78,13 @@ impl CrateInfo {
     }
 }
 
-/// Discovers child crates beneath a facade's `crates/` directory.
-///
-/// A crate whose directory or package name matches the facade name is
-/// intentionally excluded. The facade package belongs at the repository root
-/// and must not also exist under `crates/`.
-pub(crate) fn discover_child_crates(
-    crates_dir: &Path,
-    facade_name: &str,
-) -> Result<Vec<CrateInfo>> {
-    if !crates_dir.is_dir() {
-        return Ok(Vec::new());
+impl FacadeManifestRepairs {
+    pub(crate) const fn is_empty(self) -> bool {
+        !self.workspace_shape
+            && !self.workspace_dependencies
+            && !self.facade_wiring
+            && !self.package_metadata
     }
-
-    let mut child_crates = Vec::new();
-
-    for entry in fs::read_dir(crates_dir)
-        .with_context(|| format!("failed to read `{}`", crates_dir.display()))?
-    {
-        let entry = entry.with_context(|| {
-            format!("failed to read an entry beneath `{}`", crates_dir.display())
-        })?;
-
-        let crate_dir = entry.path();
-
-        if !crate_dir.is_dir() {
-            continue;
-        }
-
-        let manifest_path = crate_dir.join("Cargo.toml");
-
-        if !manifest_path.is_file() {
-            continue;
-        }
-
-        let dir_name = crate_dir
-            .file_name()
-            .and_then(|name| name.to_str())
-            .with_context(|| {
-                format!(
-                    "crate directory `{}` does not have a valid UTF-8 name",
-                    crate_dir.display()
-                )
-            })?
-            .to_owned();
-
-        let original = fs::read_to_string(&manifest_path)
-            .with_context(|| format!("failed to read `{}`", manifest_path.display()))?;
-
-        let manifest = parse_manifest(&manifest_path, &original)?;
-        let package = manifest.get("package").and_then(toml::Value::as_table);
-
-        let package_name = package
-            .and_then(|package| package.get("name"))
-            .and_then(toml::Value::as_str)
-            .unwrap_or(&dir_name)
-            .to_owned();
-
-        if dir_name == facade_name || package_name == facade_name {
-            continue;
-        }
-
-        let version = package
-            .and_then(|package| package.get("version"))
-            .and_then(toml::Value::as_str)
-            .map(ToOwned::to_owned);
-
-        child_crates.push(CrateInfo {
-            dir_name,
-            package_name,
-            version,
-            manifest_path,
-        });
-    }
-
-    child_crates.sort_by(|left, right| {
-        left.package_name
-            .cmp(&right.package_name)
-            .then_with(|| left.dir_name.cmp(&right.dir_name))
-    });
-
-    Ok(child_crates)
 }
 
 /// Repairs the combined package/workspace manifest at a facade repository root.

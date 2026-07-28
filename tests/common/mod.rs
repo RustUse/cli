@@ -141,6 +141,88 @@ impl TempProject {
         project
     }
 
+    /// Creates a complete canonical `use-quant` facade repository.
+    pub fn complete_facade() -> Self {
+        const REQUIRED_ROOT_FILES: &[&str] = &[
+            ".clippy.toml",
+            ".editorconfig",
+            ".gitattributes",
+            ".gitignore",
+            ".gitleaks.toml",
+            ".markdownlintignore",
+            ".rustfmt.toml",
+            ".taplo.toml",
+            ".trivyignore",
+            "Cargo.lock",
+            "CHANGELOG.md",
+            "CONTRIBUTING.md",
+            "deny.toml",
+            "GOVERNANCE.md",
+            "LICENSE",
+            "LICENSE-APACHE",
+            "LICENSE-MIT",
+            "MAINTAINERS.md",
+            "README.md",
+            "release-plz.toml",
+            "RELEASE.md",
+            "RELEASING.md",
+            "rust-toolchain.toml",
+        ];
+        const REQUIRED_WORKFLOWS: &[&str] = &[
+            "advisory-rust-quality.yml",
+            "cargo-audit.yml",
+            "cargo-deny.yml",
+            "ci.yml",
+            "codeql.yml",
+            "facade-publish-readiness.yml",
+            "mirror.yml",
+            "publish-readiness.yml",
+            "pull-request.yml",
+            "release-plz-pr.yml",
+            "release-plz-release.yml",
+            "sbom.yml",
+            "secrets.yml",
+            "trivy.yml",
+        ];
+
+        let project = Self::root_with_facade("quant");
+        let root_manifest =
+            include_str!("../fixtures/facade-manifest/canonical-use-quant/Cargo.toml");
+        let child_manifest = include_str!(
+            "../fixtures/facade-manifest/canonical-use-quant/crates/use-math/Cargo.toml"
+        );
+
+        project.write("use-quant/Cargo.toml", root_manifest);
+        project.write("use-quant/crates/use-math/Cargo.toml", child_manifest);
+        project.create_dir("use-quant/.git");
+        project.create_dir("use-quant/.cargo");
+
+        for file in REQUIRED_ROOT_FILES {
+            project.write(&format!("use-quant/{file}"), "fixture\n");
+        }
+
+        project.write("use-quant/.github/dependabot.yml", "version: 2\n");
+        for workflow in REQUIRED_WORKFLOWS {
+            project.write(
+                &format!("use-quant/.github/workflows/{workflow}"),
+                "name: fixture\n",
+            );
+        }
+
+        project.write(
+            "use-quant/src/lib.rs",
+            "#![forbid(unsafe_code)]\npub mod prelude;\n",
+        );
+        project.write("use-quant/src/prelude.rs", "pub use use_math::*;\n");
+        project.write("use-quant/crates/use-math/README.md", "# use-math\n");
+        project.write(
+            "use-quant/crates/use-math/src/lib.rs",
+            "#![forbid(unsafe_code)]\n",
+        );
+
+        project
+    }
+
     /// The absolute path of this temporary project.
     pub fn path(&self) -> &Path {
         &self.root

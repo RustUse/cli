@@ -3,17 +3,27 @@ use std::path::Path;
 use anyhow::{Context, Result};
 
 use crate::output::Output;
+use crate::rustuse::diagnostics::IssueFilter;
+use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
+use crate::rustuse::fleet::diagnostics::FleetDiagnostics;
 use crate::rustuse::report::subject::ReportSubject;
 
-pub(crate) fn generate_report(path: &Path, subject: ReportSubject, output: Output) -> Result<()> {
+pub(crate) fn generate_report(
+    path: &Path,
+    subject: ReportSubject,
+    filter: &IssueFilter,
+    output: Output,
+) -> Result<()> {
     let subject_name = subject.as_str();
 
     match subject {
         ReportSubject::Facade => {
-            crate::rustuse::facade::report::generate_markdown_report(path, output)
+            let diagnostics = FacadeDiagnostics::inspect(path)?;
+            crate::rustuse::facade::report::generate_markdown_report(&diagnostics, filter, output)
         },
         ReportSubject::Fleet => {
-            crate::rustuse::fleet::report::generate_markdown_report(path, output)
+            let diagnostics = FleetDiagnostics::inspect(path)?;
+            crate::rustuse::fleet::report::generate_markdown_report(&diagnostics, filter, output)
         },
     }
     .with_context(|| format!("failed to generate {subject_name} report"))

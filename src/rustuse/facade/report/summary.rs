@@ -1,7 +1,13 @@
+use crate::rustuse::diagnostics::FilteredDiagnostics;
 use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
 use crate::rustuse::report::markdown::yes_no;
 
-pub(crate) fn write_summary(markdown: &mut String, diagnostics: &FacadeDiagnostics) {
+pub(crate) fn write_summary(
+    markdown: &mut String,
+    diagnostics: &FacadeDiagnostics,
+    selected: &FilteredDiagnostics<'_>,
+    filter_active: bool,
+) {
     markdown.push_str("# RustUse Facade Report\n\n");
     markdown.push_str("## Summary\n\n");
 
@@ -30,14 +36,27 @@ pub(crate) fn write_summary(markdown: &mut String, diagnostics: &FacadeDiagnosti
         "- Manifests inspected: `{}`\n",
         diagnostics.manifest.manifest_count()
     ));
-    markdown.push_str(&format!("- Issues: `{}`\n", diagnostics.issue_count()));
-    markdown.push_str(&format!("- Errors: `{}`\n", diagnostics.error_count()));
-    markdown.push_str(&format!("- Warnings: `{}`\n", diagnostics.warning_count()));
+    markdown.push_str(&format!(
+        "- Issues: `{}`\n",
+        selected.selected_issue_count()
+    ));
+    markdown.push_str(&format!("- Errors: `{}`\n", selected.error_count()));
+    markdown.push_str(&format!("- Warnings: `{}`\n", selected.warning_count()));
+    if filter_active {
+        markdown.push_str(&format!(
+            "- Total issues: `{}`\n",
+            selected.total_issue_count
+        ));
+    }
     markdown.push_str(&format!(
         "- Fixable issues: `{}`\n",
-        diagnostics.fixable_count()
+        selected
+            .issues
+            .iter()
+            .filter(|issue| issue.repairable)
+            .count()
     ));
-    markdown.push_str(&format!("- Status: **{}**\n\n", diagnostics.status()));
+    markdown.push_str(&format!("- Status: **{}**\n\n", selected.status()));
 }
 
 pub(crate) fn write_notes(markdown: &mut String) {

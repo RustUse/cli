@@ -1,26 +1,32 @@
 use std::collections::BTreeMap;
 
+use crate::rustuse::diagnostics::FilteredDiagnostics;
 use crate::rustuse::facade::codes::{FacadeIssueBucket, FacadeIssueCode};
-use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
 use crate::rustuse::report::destination::report_path;
 
-pub(crate) fn write_action_plan(markdown: &mut String, diagnostics: &FacadeDiagnostics) {
+pub(crate) fn write_action_plan(markdown: &mut String, selected: &FilteredDiagnostics<'_>) {
     markdown.push_str("## Action Plan\n\n");
 
-    if diagnostics.issues.is_empty() {
+    if selected.issues.is_empty() {
         markdown.push_str("- No required action.\n\n");
         return;
     }
 
     markdown.push_str(&format!(
         "- Address {} issue(s): {} error(s), {} warning(s).\n",
-        diagnostics.issue_count(),
-        diagnostics.error_count(),
-        diagnostics.warning_count()
+        selected.selected_issue_count(),
+        selected.error_count(),
+        selected.warning_count()
     ));
 
-    let fixable_count = diagnostics.fixable_count();
-    let manual_count = diagnostics.issue_count().saturating_sub(fixable_count);
+    let fixable_count = selected
+        .issues
+        .iter()
+        .filter(|issue| issue.repairable)
+        .count();
+    let manual_count = selected
+        .selected_issue_count()
+        .saturating_sub(fixable_count);
 
     markdown.push_str(&format!(
         "- Fixable by RustUse: `{fixable_count}` issue(s).\n"
@@ -29,21 +35,21 @@ pub(crate) fn write_action_plan(markdown: &mut String, diagnostics: &FacadeDiagn
         "- Manual review required: `{manual_count}` issue(s).\n"
     ));
 
-    if diagnostics.error_count() > 0 {
+    if selected.error_count() > 0 {
         markdown.push_str("- Fix errors before addressing warnings.\n");
     }
 
     markdown.push('\n');
 
-    write_issue_group_summary(markdown, diagnostics);
-    write_fixable_issue_summary(markdown, diagnostics);
-    write_priority_issues(markdown, diagnostics);
+    write_issue_group_summary(markdown, selected);
+    write_fixable_issue_summary(markdown, selected);
+    write_priority_issues(markdown, selected);
 }
 
-fn write_issue_group_summary(markdown: &mut String, diagnostics: &FacadeDiagnostics) {
+fn write_issue_group_summary(markdown: &mut String, selected: &FilteredDiagnostics<'_>) {
     let mut buckets = BTreeMap::<FacadeIssueBucket, usize>::new();
 
-    for issue in &diagnostics.issues {
+    for issue in &selected.issues {
         *buckets.entry(issue.bucket()).or_default() += 1;
     }
 
@@ -62,10 +68,10 @@ fn write_issue_group_summary(markdown: &mut String, diagnostics: &FacadeDiagnost
     markdown.push('\n');
 }
 
-fn write_fixable_issue_summary(markdown: &mut String, diagnostics: &FacadeDiagnostics) {
+fn write_fixable_issue_summary(markdown: &mut String, selected: &FilteredDiagnostics<'_>) {
     let mut fixable_by_code = BTreeMap::<FacadeIssueCode, usize>::new();
 
-    for issue in diagnostics.fixable_issues() {
+    for issue in selected.issues.iter().filter(|issue| issue.repairable) {
         *fixable_by_code.entry(issue.code).or_default() += 1;
     }
 
@@ -84,8 +90,8 @@ fn write_fixable_issue_summary(markdown: &mut String, diagnostics: &FacadeDiagno
     markdown.push('\n');
 }
 
-fn write_priority_issues(markdown: &mut String, diagnostics: &FacadeDiagnostics) {
-    let mut issues = diagnostics.issues.iter().collect::<Vec<_>>();
+fn write_priority_issues(markdown: &mut String, selected: &FilteredDiagnostics<'_>) {
+    let mut issues = selected.issues.iter().collect::<Vec<_>>();
 
     issues.sort_by(|left, right| {
         left.severity
@@ -93,7 +99,7 @@ fn write_priority_issues(markdown: &mut String, diagnostics: &FacadeDiagnostics)
             .cmp(&right.severity.sort_rank())
             .then_with(|| left.bucket().cmp(&right.bucket()))
             .then_with(|| left.code.cmp(&right.code))
-            .then_with(|| left.message.cmp(&right.message))
+            .then_with(|| left.message.cmp(right.message))
     });
 
     markdown.push_str("### Priority Issues\n\n");
@@ -101,10 +107,7 @@ fn write_priority_issues(markdown: &mut String, diagnostics: &FacadeDiagnostics)
     markdown.push_str("|---|---|---|---|\n");
 
     for issue in issues.iter().take(20) {
-        let path = issue
-            .path
-            .as_deref()
-            .map_or_else(|| "-".to_owned(), report_path);
+        let path = issue.path.map_or_else(|| "-".to_owned(), report_path);
 
         markdown.push_str(&format!(
             "| {} | `{}` | `{}` | {} |\n",

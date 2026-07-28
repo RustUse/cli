@@ -41,7 +41,15 @@ struct FacadeFixResponse {
     files_written: usize,
     files_created: usize,
     files_unchanged: usize,
+    issues_selected: usize,
+    source_issues: Vec<FacadeFixSourceIssueResponse>,
     changes: Vec<FacadeFixChangeResponse>,
+}
+
+#[derive(Debug, Serialize)]
+struct FacadeFixSourceIssueResponse {
+    code: &'static str,
+    path: Option<PathBuf>,
 }
 
 #[derive(Debug, Serialize)]
@@ -80,6 +88,15 @@ fn write_json_summary(
         files_written: summary.files_written(),
         files_created: plan.files_created(),
         files_unchanged: summary.files_unchanged,
+        issues_selected: plan.source_issues.len(),
+        source_issues: plan
+            .source_issues
+            .iter()
+            .map(|issue| FacadeFixSourceIssueResponse {
+                code: issue.code.as_str(),
+                path: issue.path.clone(),
+            })
+            .collect(),
         changes: summary
             .changes
             .iter()
@@ -110,6 +127,7 @@ fn write_text_summary(
         "status: {}",
         summary_status(plan, summary).as_str()
     ))?;
+    output.line(format!("issues selected: {}", plan.source_issues.len()))?;
     output.line(format!("files inspected: {}", summary.files_inspected))?;
     output.line(format!("files changed: {}", plan.files_changed()))?;
     output.line(format!("files written: {}", summary.files_written()))?;

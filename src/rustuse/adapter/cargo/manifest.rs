@@ -8,6 +8,7 @@ pub(crate) fn read_manifest_with_diagnostics(path: &Path) -> CargoManifestRead {
         Ok(raw) => raw,
         Err(error) => {
             return CargoManifestRead {
+                raw: None,
                 value: None,
                 diagnostic: Some(CargoManifestDiagnostic {
                     kind: CargoManifestDiagnosticKind::Read,
@@ -20,10 +21,12 @@ pub(crate) fn read_manifest_with_diagnostics(path: &Path) -> CargoManifestRead {
 
     match toml::from_str(&raw) {
         Ok(value) => CargoManifestRead {
+            raw: Some(raw),
             value: Some(value),
             diagnostic: None,
         },
         Err(error) => CargoManifestRead {
+            raw: Some(raw),
             value: None,
             diagnostic: Some(CargoManifestDiagnostic {
                 kind: CargoManifestDiagnosticKind::Parse,
@@ -36,6 +39,7 @@ pub(crate) fn read_manifest_with_diagnostics(path: &Path) -> CargoManifestRead {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CargoManifestRead {
+    pub(crate) raw: Option<String>,
     pub(crate) value: Option<toml::Value>,
     pub(crate) diagnostic: Option<CargoManifestDiagnostic>,
 }
@@ -47,6 +51,10 @@ impl CargoManifestRead {
 
     pub(crate) fn diagnostic(&self) -> Option<&CargoManifestDiagnostic> {
         self.diagnostic.as_ref()
+    }
+
+    pub(crate) fn raw(&self) -> Option<&str> {
+        self.raw.as_deref()
     }
 }
 

@@ -1,0 +1,23 @@
+[package]
+authors.workspace = true
+categories.workspace = true
+description = "Mathematical primitives for the use-quant facade."
+documentation = "https://docs.rs/use-math"
+edition.workspace = true
+homepage = "https://rustuse.org/use-quant/use-math"
+include = ["LICENSE*", "README.md", "src/**"]
+keywords = ["math", "quant"]
+license.workspace = true
+name = "use-math"
+publish = true
+readme = "README.md"
+repository.workspace = true
+rust-version.workspace = true
+version = "0.1.0"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

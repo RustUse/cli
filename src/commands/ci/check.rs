@@ -6,7 +6,9 @@ use anyhow::{Result, bail};
 use clap::{Args, ValueEnum};
 use serde::Serialize;
 
+use crate::commands::DiagnosticFilterArgs;
 use crate::output::Output;
+use crate::rustuse::diagnostics::FilteredDiagnostics;
 use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
 
 #[derive(Debug, Args)]
@@ -22,6 +24,9 @@ pub struct CheckCiArgs {
     /// Fail if warnings are found.
     #[arg(long)]
     pub deny_warnings: bool,
+
+    #[command(flatten)]
+    pub(crate) filter: DiagnosticFilterArgs,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -40,6 +45,7 @@ struct CheckResponse {
     facade: PathBuf,
     errors: usize,
     warnings: usize,
+    total_issues: usize,
     issues: Vec<CheckIssue>,
 }
 
@@ -55,28 +61,31 @@ pub fn run(args: CheckCiArgs, output: Output) -> Result<()> {
     let diagnostics = match args.kind {
         CheckKind::Auto | CheckKind::Facade => FacadeDiagnostics::inspect(&args.path)?,
     };
+    let filter = args.filter.issue_filter();
+    let selected = FilteredDiagnostics::from_facade(&diagnostics, &filter);
 
-    let errors = diagnostics.error_count();
-    let warnings = diagnostics.warning_count();
+    let errors = selected.error_count();
+    let warnings = selected.warning_count();
     let passed = errors == 0 && (!args.deny_warnings || warnings == 0);
 
     let response = CheckResponse {
         command: "ci check",
-        status: diagnostics.status().to_owned(),
+        status: selected.status().to_owned(),
         passed,
         kind: args.kind.as_str(),
         deny_warnings: args.deny_warnings,
         facade: diagnostics.facade.root.clone(),
         errors,
         warnings,
-        issues: diagnostics
+        total_issues: selected.total_issue_count,
+        issues: selected
             .issues
             .iter()
             .map(|issue| CheckIssue {
                 severity: issue.severity.as_str().to_owned(),
                 code: issue.code.to_string(),
-                message: issue.message.clone(),
-                path: issue.path.clone(),
+                message: issue.message.to_owned(),
+                path: issue.path.map(PathBuf::from),
             })
             .collect(),
     };

@@ -3,6 +3,7 @@ pub(crate) mod adoption;
 pub(crate) mod catalog;
 pub(crate) mod ci;
 pub(crate) mod config;
+pub(crate) mod diagnostics;
 pub(crate) mod facade;
 pub(crate) mod fleet;
 pub(crate) mod project;

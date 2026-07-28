@@ -224,3 +224,23 @@ impl std::fmt::Display for FacadeCrateKind {
         formatter.write_str(self.as_str())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{FacadeCrateInfo, FacadeCrateKind, FacadeInfo};
+
+    #[test]
+    fn same_named_manifest_beneath_crates_remains_a_child() {
+        let root = PathBuf::from("use-robotics");
+        let child_manifest = root.join("crates/use-robotics/Cargo.toml");
+        let facade = FacadeInfo::new(&root, "use-robotics", vec![child_manifest.clone()]);
+
+        let crate_info = FacadeCrateInfo::from_manifest(&facade, &child_manifest);
+
+        assert_eq!(crate_info.kind, FacadeCrateKind::Child);
+        assert_eq!(crate_info.name, "use-robotics");
+        assert_eq!(crate_info.manifest_path, child_manifest);
+    }
+}

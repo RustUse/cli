@@ -67,12 +67,27 @@ impl GitHubWorkflowReport {
     }
 
     pub(crate) fn missing_required_paths(&self) -> Vec<&str> {
-        self.required_surface
+        let mut missing = Vec::new();
+
+        for check in self
+            .required_surface
             .iter()
             .chain(self.required_workflows.iter())
             .filter(|check| !check.present)
-            .map(|check| check.path.as_str())
-            .collect()
+        {
+            let path = check.path.trim_end_matches('/');
+            let has_missing_ancestor = missing.iter().any(|ancestor: &&str| {
+                let ancestor = ancestor.trim_end_matches('/');
+                path.strip_prefix(ancestor)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+            });
+
+            if !has_missing_ancestor {
+                missing.push(check.path.as_str());
+            }
+        }
+
+        missing
     }
 }
 

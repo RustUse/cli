@@ -26,6 +26,23 @@ impl FacadeIssueBucket {
     }
 }
 
+impl FromStr for FacadeIssueBucket {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "workspace-shape" => Ok(Self::WorkspaceShape),
+            "facade-wiring" => Ok(Self::FacadeWiring),
+            "package-shape" => Ok(Self::PackageShape),
+            "category-metadata" => Ok(Self::CategoryMetadata),
+            "repository-shape" => Ok(Self::RepositoryShape),
+            "tooling-surface" => Ok(Self::ToolingSurface),
+            "release-surface" => Ok(Self::ReleaseSurface),
+            _ => Err(format!("unknown facade issue bucket: {value}")),
+        }
+    }
+}
+
 impl fmt::Display for FacadeIssueBucket {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.as_str())
@@ -109,6 +126,14 @@ define_facade_issue_codes! {
     };
     InvalidWorkspaceMembers => {
         id: "invalid-workspace-members",
+        bucket: WorkspaceShape,
+    };
+    MissingWorkspaceDefaultMembers => {
+        id: "missing-workspace-default-members",
+        bucket: WorkspaceShape,
+    };
+    InvalidWorkspaceDefaultMembers => {
+        id: "invalid-workspace-default-members",
         bucket: WorkspaceShape,
     };
     MissingWorkspaceResolver => {
@@ -261,6 +286,10 @@ define_facade_issue_codes! {
         id: "invalid-child-package-name",
         bucket: PackageShape,
     };
+    FacadeChildNameCollision => {
+        id: "facade-child-name-collision",
+        bucket: PackageShape,
+    };
     MissingCrateLib => {
         id: "missing-crate-lib",
         bucket: PackageShape,
@@ -303,10 +332,6 @@ define_facade_issue_codes! {
         bucket: CategoryMetadata,
     };
 
-    NestedFacadePackage => {
-        id: "nested-facade-package",
-        bucket: RepositoryShape,
-    };
     MissingGitRepository => {
         id: "missing-git-repository",
         bucket: RepositoryShape,
@@ -352,11 +377,6 @@ define_facade_issue_codes! {
     MissingReleaseCiSurface => {
         id: "missing-release-ci-surface",
         bucket: ReleaseSurface,
-    };
-
-    MissingWorkspaceManifest => {
-        id: "missing-workspace-manifest",
-        bucket: WorkspaceShape,
     };
 
     ReadManifest => {

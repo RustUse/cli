@@ -33,7 +33,7 @@ impl fmt::Display for FacadeFixGroup {
 }
 
 impl FromStr for FacadeFixGroup {
-    type Err = ();
+    type Err = String;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
@@ -41,7 +41,7 @@ impl FromStr for FacadeFixGroup {
             "workspace-shape" => Ok(Self::WorkspaceShape),
             "workspace-dependencies" => Ok(Self::WorkspaceDependencies),
             "package-metadata" => Ok(Self::PackageMetadata),
-            _ => Err(()),
+            _ => Err(format!("unknown facade repair group: {value}")),
         }
     }
 }
@@ -143,8 +143,17 @@ pub(crate) struct FacadeFixPlan {
     /// Number of inspected files already matching the expected state.
     pub(crate) files_unchanged: usize,
 
+    /// Canonical diagnostics that selected the planned mutations.
+    pub(crate) source_issues: Vec<FacadeFixSourceIssue>,
+
     /// Files that differ from the expected state.
     pub(crate) changes: Vec<PlannedFileChange>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct FacadeFixSourceIssue {
+    pub(crate) code: FacadeIssueCode,
+    pub(crate) path: Option<PathBuf>,
 }
 
 impl FacadeFixPlan {
@@ -169,6 +178,9 @@ pub(crate) struct PlannedFileChange {
 
     /// Complete contents that should be written to the destination.
     pub(crate) contents: String,
+
+    /// Contents observed while planning, or `None` when the file was absent.
+    pub(crate) original_contents: Option<String>,
 
     /// Whether the destination did not exist when the plan was built.
     pub(crate) created: bool,

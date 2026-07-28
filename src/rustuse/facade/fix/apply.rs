@@ -4,6 +4,7 @@
 //! transformation, and terminal output belong to other fix submodules.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -77,9 +78,26 @@ fn validate_plan(plan: &FacadeFixPlan) -> Result<()> {
                 change.path.display()
             );
         }
+
+        validate_original_contents(plan, change)?;
     }
 
     Ok(())
+}
+
+fn validate_original_contents(plan: &FacadeFixPlan, change: &PlannedFileChange) -> Result<()> {
+    let path = resolve_change_path(&plan.root, &change.path)?;
+
+    match (&change.original_contents, fs::read_to_string(&path)) {
+        (Some(expected), Ok(actual)) if actual == *expected => Ok(()),
+        (None, Err(error)) if error.kind() == ErrorKind::NotFound => Ok(()),
+        (Some(_), Ok(_)) | (Some(_), Err(_)) | (None, Ok(_)) => bail!(
+            "facade repair plan is stale because `{}` changed after planning",
+            change.path.display()
+        ),
+        (None, Err(error)) => Err(error)
+            .with_context(|| format!("failed to verify planned file `{}`", path.display())),
+    }
 }
 
 fn resolve_change_path(root: &Path, relative_path: &Path) -> Result<PathBuf> {

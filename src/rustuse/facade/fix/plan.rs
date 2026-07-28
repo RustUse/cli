@@ -4,184 +4,212 @@
 //! selected repair groups, asks the manifest module to produce repaired
 //! contents, and records only files whose contents would change.
 
-use std::fs;
-use std::io::ErrorKind;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use super::super::codes::FacadeIssueCode;
 use super::manifest::{self, FacadeManifestRepairs};
 use super::model::{
-    FacadeFixGroup, FacadeFixOptions, FacadeFixPlan, FacadeFixTarget, PlannedFileChange,
+    FacadeFixGroup, FacadeFixOptions, FacadeFixPlan, FacadeFixSourceIssue, FacadeFixTarget,
+    PlannedFileChange,
 };
+use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
+use crate::rustuse::facade::issue::{FacadeRepairDescriptor, ManifestMutation};
+use crate::rustuse::facade::manifest::ManifestKind;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ManifestFixGroup {
-    All,
-    FacadeWiring,
-    WorkspaceShape,
-    WorkspaceDependencies,
-    PackageMetadata,
-}
-
-impl ManifestFixGroup {
-    fn from_issue_code(code: FacadeIssueCode) -> Result<Self> {
-        match code {
-            FacadeIssueCode::MissingFacadeDependencies
-            | FacadeIssueCode::MissingFacadeChildDependency
-            | FacadeIssueCode::InvalidFacadeChildDependency
-            | FacadeIssueCode::MissingFacadeChildDependencyOptional
-            | FacadeIssueCode::MissingFacadeFeatures
-            | FacadeIssueCode::InvalidFacadeDefaultFeatures
-            | FacadeIssueCode::MissingFacadeDefaultFeatures
-            | FacadeIssueCode::MissingFacadeFullFeature
-            | FacadeIssueCode::MissingFullFeatureMember
-            | FacadeIssueCode::MissingFacadeChildFeature
-            | FacadeIssueCode::InvalidFacadeChildFeature => Ok(Self::FacadeWiring),
-
-            FacadeIssueCode::MissingStandardWorkspaceMember
-            | FacadeIssueCode::NonStandardWorkspaceMembers
-            | FacadeIssueCode::MissingWorkspace
-            | FacadeIssueCode::MissingWorkspaceMembers
-            | FacadeIssueCode::InvalidWorkspaceMembers
-            | FacadeIssueCode::MissingWorkspaceResolver
-            | FacadeIssueCode::InvalidWorkspaceResolver
-            | FacadeIssueCode::MissingWorkspacePackage
-            | FacadeIssueCode::MissingWorkspacePackageField
-            | FacadeIssueCode::InvalidWorkspaceRepository
-            | FacadeIssueCode::MissingWorkspaceCategories
-            | FacadeIssueCode::MissingWorkspaceUnsafeCodePolicy
-            | FacadeIssueCode::InvalidWorkspaceUnsafeCodePolicy
-            | FacadeIssueCode::MissingWorkspaceClippyLints => Ok(Self::WorkspaceShape),
-
-            FacadeIssueCode::MissingWorkspaceDependencies
-            | FacadeIssueCode::MissingWorkspaceDependency
-            | FacadeIssueCode::InvalidWorkspaceDependencyShape
-            | FacadeIssueCode::InvalidWorkspaceDependencyPath
-            | FacadeIssueCode::MissingWorkspaceDependencyPath
-            | FacadeIssueCode::MissingWorkspaceDependencyVersion => Ok(Self::WorkspaceDependencies),
-
-            FacadeIssueCode::MissingPackageField
-            | FacadeIssueCode::InvalidPackagePublish
-            | FacadeIssueCode::MissingPackagePublish
-            | FacadeIssueCode::MissingPackageCategories
-            | FacadeIssueCode::MissingInheritedCategories
-            | FacadeIssueCode::MissingPackageInheritedField
-            | FacadeIssueCode::PackageFieldNotInherited
-            | FacadeIssueCode::InvalidPackageHomepage
-            | FacadeIssueCode::InvalidPackageDocumentation
-            | FacadeIssueCode::MissingPackageReadmeFile
-            | FacadeIssueCode::MissingDocsRsAllFeatures
-            | FacadeIssueCode::InvalidDocsRsAllFeatures
-            | FacadeIssueCode::MissingLintsWorkspace => Ok(Self::PackageMetadata),
-
-            other => {
-                bail!("facade issue code `{other}` does not have a supported manifest repair")
-            },
-        }
-    }
-
-    const fn repairs(self) -> FacadeManifestRepairs {
-        FacadeManifestRepairs {
-            workspace_shape: matches!(self, Self::All | Self::WorkspaceShape),
-            workspace_dependencies: matches!(self, Self::All | Self::WorkspaceDependencies),
-            facade_wiring: matches!(self, Self::All | Self::FacadeWiring),
-            package_metadata: matches!(self, Self::All | Self::PackageMetadata),
-        }
-    }
-
-    const fn repairs_child_manifests(self) -> bool {
-        matches!(self, Self::All | Self::PackageMetadata)
-    }
-}
-
-impl From<FacadeFixGroup> for ManifestFixGroup {
-    fn from(group: FacadeFixGroup) -> Self {
-        match group {
-            FacadeFixGroup::FacadeWiring => Self::FacadeWiring,
-            FacadeFixGroup::WorkspaceShape => Self::WorkspaceShape,
-            FacadeFixGroup::WorkspaceDependencies => Self::WorkspaceDependencies,
-            FacadeFixGroup::PackageMetadata => Self::PackageMetadata,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct ManifestFixSelection {
     repairs: FacadeManifestRepairs,
-    repair_child_manifests: bool,
+    child_manifest_paths: BTreeSet<PathBuf>,
+    source_issues: Vec<FacadeFixSourceIssue>,
 }
 
 impl ManifestFixSelection {
-    fn from_targets(targets: &[FacadeFixTarget]) -> Result<Self> {
-        if targets.is_empty() {
-            return Ok(Self::from_group(ManifestFixGroup::All));
-        }
-
+    fn from_diagnostics(
+        diagnostics: &FacadeDiagnostics,
+        targets: &[FacadeFixTarget],
+    ) -> Result<Self> {
         let mut selection = Self::default();
 
-        for &target in targets {
-            let group = match target {
-                FacadeFixTarget::Issue(code) => ManifestFixGroup::from_issue_code(code)?,
-                FacadeFixTarget::Group(group) => group.into(),
+        for issue in &diagnostics.issues {
+            let Some(FacadeRepairDescriptor::Manifest { path, mutation }) = &issue.repair else {
+                continue;
             };
 
-            selection.include(group);
+            if !target_matches(targets, issue.code, *mutation) {
+                continue;
+            }
+
+            selection.source_issues.push(FacadeFixSourceIssue {
+                code: issue.code,
+                path: issue.path.clone(),
+            });
+
+            if path == Path::new("Cargo.toml") {
+                selection.include_root_mutation(*mutation);
+            } else if *mutation == ManifestMutation::PackageMetadata {
+                selection.child_manifest_paths.insert(path.clone());
+            } else {
+                bail!(
+                    "manifest mutation {mutation:?} cannot target child manifest `{}`",
+                    path.display()
+                );
+            }
         }
 
         Ok(selection)
     }
 
-    const fn from_group(group: ManifestFixGroup) -> Self {
-        Self {
-            repairs: group.repairs(),
-            repair_child_manifests: group.repairs_child_manifests(),
+    fn include_root_mutation(&mut self, mutation: ManifestMutation) {
+        match mutation {
+            ManifestMutation::FacadeWiring => self.repairs.facade_wiring = true,
+            ManifestMutation::WorkspaceShape => self.repairs.workspace_shape = true,
+            ManifestMutation::WorkspaceDependencies => {
+                self.repairs.workspace_dependencies = true;
+            },
+            ManifestMutation::PackageMetadata => self.repairs.package_metadata = true,
         }
-    }
-
-    fn include(&mut self, group: ManifestFixGroup) {
-        let repairs = group.repairs();
-
-        self.repairs.workspace_shape |= repairs.workspace_shape;
-        self.repairs.workspace_dependencies |= repairs.workspace_dependencies;
-        self.repairs.facade_wiring |= repairs.facade_wiring;
-        self.repairs.package_metadata |= repairs.package_metadata;
-
-        self.repair_child_manifests |= group.repairs_child_manifests();
     }
 }
 
-/// Builds a read-only repair plan for one facade repository.
-///
-/// The facade package is expected at the repository root. Directories below
-/// `crates/` are treated only as child crates.
-pub(crate) fn build_plan(root: &Path, options: &FacadeFixOptions) -> Result<FacadeFixPlan> {
-    let root = canonical_facade_root(root)?;
-    let facade_name = facade_name(&root)?;
-    let selection = ManifestFixSelection::from_targets(&options.targets)?;
+fn target_matches(
+    targets: &[FacadeFixTarget],
+    issue_code: crate::rustuse::facade::codes::FacadeIssueCode,
+    mutation: ManifestMutation,
+) -> bool {
+    targets.is_empty()
+        || targets.iter().any(|target| match target {
+            FacadeFixTarget::Issue(code) => *code == issue_code,
+            FacadeFixTarget::Group(group) => group_matches_mutation(*group, mutation),
+        })
+}
 
-    let child_crates = manifest::discover_child_crates(&root.join("crates"), &facade_name)?;
+const fn group_matches_mutation(group: FacadeFixGroup, mutation: ManifestMutation) -> bool {
+    matches!(
+        (group, mutation),
+        (FacadeFixGroup::FacadeWiring, ManifestMutation::FacadeWiring)
+            | (
+                FacadeFixGroup::WorkspaceShape,
+                ManifestMutation::WorkspaceShape
+            )
+            | (
+                FacadeFixGroup::WorkspaceDependencies,
+                ManifestMutation::WorkspaceDependencies
+            )
+            | (
+                FacadeFixGroup::PackageMetadata,
+                ManifestMutation::PackageMetadata
+            )
+    )
+}
+
+fn child_crates(diagnostics: &FacadeDiagnostics) -> Result<Vec<manifest::CrateInfo>> {
+    let mut child_crates = diagnostics
+        .manifest
+        .manifests
+        .iter()
+        .filter(|report| report.kind == ManifestKind::ChildPackage)
+        .map(|report| {
+            let dir_name = report
+                .path
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                .with_context(|| {
+                    format!(
+                        "child manifest `{}` does not have a valid UTF-8 directory name",
+                        report.path.display()
+                    )
+                })?
+                .to_owned();
+
+            Ok(manifest::CrateInfo {
+                package_name: report
+                    .package_name
+                    .clone()
+                    .unwrap_or_else(|| dir_name.clone()),
+                version: report.package_version.clone(),
+                manifest_path: diagnostics.facade.root.join(&report.path),
+                dir_name,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    child_crates.sort_by(|left, right| {
+        left.package_name
+            .cmp(&right.package_name)
+            .then_with(|| left.dir_name.cmp(&right.dir_name))
+    });
+
+    Ok(child_crates)
+}
+
+fn is_wiring_child(child: &manifest::CrateInfo, facade_name: &str) -> bool {
+    child.dir_name != facade_name && child.package_name != facade_name
+}
+
+fn manifest_original<'a>(diagnostics: &'a FacadeDiagnostics, path: &Path) -> Result<&'a str> {
+    diagnostics
+        .manifest
+        .manifests
+        .iter()
+        .find(|report| report.path == path)
+        .and_then(|report| report.original.as_deref())
+        .with_context(|| format!("missing captured contents for `{}`", path.display()))
+}
+
+fn child_by_path<'a>(
+    root: &Path,
+    child_crates: &'a [manifest::CrateInfo],
+    path: &Path,
+) -> Result<&'a manifest::CrateInfo> {
+    child_crates
+        .iter()
+        .find(|child| child.manifest_path.strip_prefix(root).ok() == Some(path))
+        .with_context(|| format!("missing captured child facts for `{}`", path.display()))
+}
+
+/// Builds a read-only repair plan from one canonical facade analysis.
+pub(crate) fn build_plan(
+    diagnostics: &FacadeDiagnostics,
+    options: &FacadeFixOptions,
+) -> Result<FacadeFixPlan> {
+    let root = diagnostics.facade.root.clone();
+    let facade_name = diagnostics.facade.name.clone();
+    let selection = ManifestFixSelection::from_diagnostics(diagnostics, &options.targets)?;
+    let all_child_crates = child_crates(diagnostics)?;
+    let wiring_child_crates = all_child_crates
+        .iter()
+        .filter(|child| is_wiring_child(child, &facade_name))
+        .cloned()
+        .collect::<Vec<_>>();
 
     let mut plan = FacadeFixPlan {
         root: root.clone(),
         files_inspected: 0,
         files_unchanged: 0,
+        source_issues: selection.source_issues,
         changes: Vec::new(),
     };
 
-    plan_facade_manifest(
-        &mut plan,
-        &root,
-        &facade_name,
-        &child_crates,
-        selection.repairs,
-    )?;
+    if !selection.repairs.is_empty() {
+        let manifest_path = Path::new("Cargo.toml");
+        let original = manifest_original(diagnostics, manifest_path)?;
+        plan_facade_manifest(
+            &mut plan,
+            &root,
+            &facade_name,
+            &wiring_child_crates,
+            selection.repairs,
+            original,
+        )?;
+    }
 
-    if selection.repair_child_manifests {
-        for child in &child_crates {
-            plan_child_manifest(&mut plan, &root, &facade_name, child)?;
-        }
+    for manifest_path in selection.child_manifest_paths {
+        let child = child_by_path(&root, &all_child_crates, &manifest_path)?;
+        let original = manifest_original(diagnostics, &manifest_path)?;
+        plan_child_manifest(&mut plan, &root, &facade_name, child, original)?;
     }
 
     plan.changes
@@ -196,23 +224,21 @@ fn plan_facade_manifest(
     facade_name: &str,
     child_crates: &[manifest::CrateInfo],
     repairs: FacadeManifestRepairs,
+    original: &str,
 ) -> Result<()> {
     let manifest_path = root.join("Cargo.toml");
-    let original = read_optional_file(&manifest_path)?;
-    let created = original.is_none();
-    let original = original.unwrap_or_default();
 
     plan.files_inspected += 1;
 
     let rendered = manifest::repair_facade_manifest(
         &manifest_path,
-        &original,
+        original,
         facade_name,
         child_crates,
         repairs,
     )?;
 
-    record_file_result(plan, root, &manifest_path, created, &original, rendered)
+    record_file_result(plan, root, &manifest_path, original, rendered)
 }
 
 fn plan_child_manifest(
@@ -220,22 +246,21 @@ fn plan_child_manifest(
     root: &Path,
     facade_name: &str,
     child: &manifest::CrateInfo,
+    original: &str,
 ) -> Result<()> {
     let manifest_path = &child.manifest_path;
-    let original = read_required_file(manifest_path)?;
 
     plan.files_inspected += 1;
 
-    let rendered = manifest::repair_child_manifest(manifest_path, &original, facade_name, child)?;
+    let rendered = manifest::repair_child_manifest(manifest_path, original, facade_name, child)?;
 
-    record_file_result(plan, root, manifest_path, false, &original, rendered)
+    record_file_result(plan, root, manifest_path, original, rendered)
 }
 
 fn record_file_result(
     plan: &mut FacadeFixPlan,
     root: &Path,
     path: &Path,
-    created: bool,
     original: &str,
     rendered: String,
 ) -> Result<()> {
@@ -249,51 +274,11 @@ fn record_file_result(
     plan.changes.push(PlannedFileChange {
         path: relative_path(root, path)?,
         contents: rendered,
-        created,
+        original_contents: Some(original.to_owned()),
+        created: false,
     });
 
     Ok(())
-}
-
-fn canonical_facade_root(root: &Path) -> Result<PathBuf> {
-    let canonical = fs::canonicalize(root)
-        .with_context(|| format!("failed to resolve facade root `{}`", root.display()))?;
-
-    if !canonical.is_dir() {
-        bail!("facade root `{}` is not a directory", canonical.display());
-    }
-
-    Ok(canonical)
-}
-
-fn facade_name(root: &Path) -> Result<String> {
-    let name = root
-        .file_name()
-        .and_then(|name| name.to_str())
-        .with_context(|| {
-            format!(
-                "facade root `{}` does not have a valid UTF-8 directory name",
-                root.display()
-            )
-        })?;
-
-    if !name.starts_with("use-") {
-        bail!("facade directory name `{name}` must start with `use-`");
-    }
-
-    Ok(name.to_owned())
-}
-
-fn read_optional_file(path: &Path) -> Result<Option<String>> {
-    match fs::read_to_string(path) {
-        Ok(contents) => Ok(Some(contents)),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).with_context(|| format!("failed to read `{}`", path.display())),
-    }
-}
-
-fn read_required_file(path: &Path) -> Result<String> {
-    fs::read_to_string(path).with_context(|| format!("failed to read `{}`", path.display()))
 }
 
 fn ensure_trailing_newline(mut contents: String) -> String {
