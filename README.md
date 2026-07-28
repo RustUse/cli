@@ -129,8 +129,8 @@ rustuse catalog search <query> [--limit <count>]
 
 ```bash
 rustuse dev inspect [path]
-rustuse dev report [path]
-rustuse dev report [path] --fleet
+rustuse dev report [path] [--output <path>]
+rustuse dev report [path] --fleet [--output <path>]
 rustuse dev fix [path]
 rustuse dev fix [path] --all
 rustuse dev fix [path] --all --write
@@ -406,13 +406,16 @@ Inspection analyzes repository shape and reports findings without writing manage
 ```bash
 cd use-fs
 rustuse dev report .
+rustuse dev report . --output reports/facade-health.md
 ```
 
-The default facade report file is:
+When `--output` is omitted, RustUse writes the report inside the inspected facade root:
 
 ```text
 rustuse-report.md
 ```
+
+When `--output` is supplied, RustUse writes to the specified path. Relative output paths are resolved from the current working directory, and missing parent directories are created.
 
 A facade report may include:
 
@@ -453,13 +456,16 @@ Generate the fleet report:
 ```bash
 cd git_local
 rustuse dev report . --fleet
+rustuse dev report . --fleet --output reports/fleet-health.md
 ```
 
-The default fleet report file is:
+When `--output` is omitted, RustUse writes the report inside the inspected fleet root:
 
 ```text
 rustuse-fleet-report.md
 ```
+
+When `--output` is supplied, the same output-path rules used for facade reports apply.
 
 The fleet directory does not need to be a Git repository. RustUse inspects the repositories contained within it.
 
@@ -598,6 +604,8 @@ rustuse-report.md
 rustuse-fleet-report.md
 .rustuse/
 ```
+
+These are the default report filenames. Use `rustuse dev report --output <path>` to select another destination.
 
 Generated reports should be deterministic where practical.
 

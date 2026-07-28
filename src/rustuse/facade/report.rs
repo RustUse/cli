@@ -1,6 +1,6 @@
 //! Markdown report generation for one RustUse facade repository.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use serde::Serialize;
@@ -39,12 +39,15 @@ struct FacadeReportResponse {
 
 pub(crate) fn generate_markdown_report(
     diagnostics: &FacadeDiagnostics,
+    destination: Option<&Path>,
     filter: &IssueFilter,
     output: Output,
 ) -> Result<()> {
     let selected = FilteredDiagnostics::from_facade(diagnostics, filter);
     let report = build_report(diagnostics, &selected, filter.is_active());
-    let output_path = default_report_path(&diagnostics.facade.root);
+    let output_path = destination
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| default_report_path(&diagnostics.facade.root));
 
     write_markdown_report(&output_path, &report)?;
 

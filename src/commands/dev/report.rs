@@ -14,6 +14,10 @@ pub struct DevReportArgs {
     #[arg(default_value = ".", value_name = "PATH")]
     pub path: PathBuf,
 
+    /// Write the Markdown report to PATH.
+    #[arg(long, value_name = "PATH")]
+    pub output: Option<PathBuf>,
+
     /// Treat PATH as a RustUse fleet root containing many use-* repositories.
     #[arg(long)]
     pub fleet: bool,
@@ -33,5 +37,11 @@ pub(crate) fn run(
         ReportSubject::Facade
     };
 
-    generate_report(&args.path, subject, &args.filter.issue_filter(), output)
+    generate_report(
+        &args.path,
+        subject,
+        args.output.as_deref(),
+        &args.filter.issue_filter(),
+        output,
+    )
 }

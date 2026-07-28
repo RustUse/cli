@@ -48,13 +48,16 @@ struct FleetReportResponse {
 
 pub(crate) fn generate_markdown_report(
     diagnostics: &FleetDiagnostics,
+    destination: Option<&Path>,
     filter: &IssueFilter,
     output: Output,
 ) -> Result<()> {
     let selected = FilteredDiagnostics::from_fleet(diagnostics, filter);
     let selected_manifest_issues = manifest_issues(&selected.issues);
     let report = build_report(diagnostics, &selected, filter.is_active());
-    let output_path = default_fleet_report_path(&diagnostics.fleet);
+    let output_path = destination
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| default_fleet_report_path(&diagnostics.fleet));
 
     write_markdown_report(&output_path, &report)?;
 

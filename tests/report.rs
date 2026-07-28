@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::path::PathBuf;
+
 use common::{CliBinary, TempProject, run_raw_in};
 
 fn facade_report(project: &TempProject, facade_name: &str) -> String {
@@ -194,6 +196,7 @@ fn dev_report_facade_filters_issue_sections_and_retains_total_count() {
         ],
     );
     assert!(output.status.success());
+
     let report = std::fs::read_to_string(facade.join("rustuse-report.md"))
         .expect("failed to read filtered facade report");
     assert!(report.contains("- Issues: `1`"), "{report}");
@@ -230,6 +233,7 @@ fn dev_report_fleet_filters_formal_issues_with_facade_provenance() {
         ],
     );
     assert!(output.status.success());
+
     let report = std::fs::read_to_string(project.path().join("rustuse-fleet-report.md"))
         .expect("failed to read filtered fleet report");
     assert!(report.contains("- Cargo manifest issues: `1`"), "{report}");
@@ -274,4 +278,204 @@ fn dev_report_fleet_surfaces_one_missing_root_manifest_issue() {
         serde_json::from_slice(&output.stdout).expect("fleet report should emit JSON");
     assert_eq!(response["manifest_issues"], 1, "{response:#}");
     assert_eq!(response["errors"], 1, "{response:#}");
+}
+
+#[test]
+fn dev_report_help_lists_output_option() {
+    let project = TempProject::new();
+    let bin = CliBinary::rustuse();
+
+    let output = run_raw_in(&bin, project.path(), &["dev", "report", "--help"]);
+
+    assert!(
+        output.status.success(),
+        "dev report help should succeed, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("--output <PATH>"),
+        "dev report help should list --output:\n{stdout}"
+    );
+}
+
+#[test]
+fn dev_report_facade_writes_custom_output_path() {
+    let project = TempProject::facade("custom-output");
+    let bin = CliBinary::rustuse();
+    let custom_output = "reports/facade-health.md";
+
+    let output = run_raw_in(
+        &bin,
+        project.path(),
+        &["dev", "report", ".", "--output", custom_output],
+    );
+
+    assert!(
+        output.status.success(),
+        "facade report should succeed, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let report_path = project.path().join(custom_output);
+    let report = std::fs::read_to_string(&report_path)
+        .unwrap_or_else(|error| panic!("failed to read {}: {error}", report_path.display()));
+
+    assert!(
+        report.contains("RustUse Facade Report"),
+        "missing facade report heading:\n{report}"
+    );
+
+    let default_report_path = project.path().join("rustuse-report.md");
+    assert!(
+        !default_report_path.exists(),
+        "default report should not be created when --output is supplied: {}",
+        default_report_path.display()
+    );
+}
+
+#[test]
+fn dev_report_fleet_writes_custom_output_path() {
+    let project = TempProject::root_with_facade("custom-output");
+    let bin = CliBinary::rustuse();
+    let custom_output = "reports/fleet-health.md";
+
+    let output = run_raw_in(
+        &bin,
+        project.path(),
+        &[
+            "--json",
+            "dev",
+            "report",
+            ".",
+            "--fleet",
+            "--output",
+            custom_output,
+        ],
+    );
+
+    assert!(
+        output.status.success(),
+        "fleet report should succeed, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let report_path = project.path().join(custom_output);
+    let report = std::fs::read_to_string(&report_path)
+        .unwrap_or_else(|error| panic!("failed to read {}: {error}", report_path.display()));
+
+    assert!(
+        report.contains("RustUse Fleet Report"),
+        "missing fleet report heading:\n{report}"
+    );
+
+    let default_report_path = project.path().join("rustuse-fleet-report.md");
+    assert!(
+        !default_report_path.exists(),
+        "default report should not be created when --output is supplied: {}",
+        default_report_path.display()
+    );
+
+    let response: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("fleet report should emit JSON");
+
+    assert_eq!(
+        PathBuf::from(
+            response["output"]
+                .as_str()
+                .expect("output should be a path string")
+        ),
+        PathBuf::from(custom_output)
+    );
+}
+
+#[test]
+fn dev_report_facade_resolves_relative_output_from_current_directory() {
+    let project = TempProject::root_with_facade("custom-output");
+    let bin = CliBinary::rustuse();
+    let custom_output = "reports/facade-health.md";
+
+    let output = run_raw_in(
+        &bin,
+        project.path(),
+        &[
+            "dev",
+            "report",
+            "use-custom-output",
+            "--output",
+            custom_output,
+        ],
+    );
+
+    assert!(
+        output.status.success(),
+        "facade report should succeed, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let facade = project.path().join("use-custom-output");
+    let cwd_report = project.path().join(custom_output);
+    let facade_relative_report = facade.join(custom_output);
+    let default_report = facade.join("rustuse-report.md");
+
+    assert!(
+        cwd_report.exists(),
+        "expected report at {}",
+        cwd_report.display()
+    );
+    assert!(
+        !facade_relative_report.exists(),
+        "report should not be written relative to the inspected facade: {}",
+        facade_relative_report.display()
+    );
+    assert!(
+        !default_report.exists(),
+        "default facade report should not be created when --output is supplied: {}",
+        default_report.display()
+    );
+}
+
+#[test]
+fn dev_report_facade_accepts_absolute_output_path() {
+    let project = TempProject::facade("absolute-output");
+    let bin = CliBinary::rustuse();
+    let report_path = project
+        .path()
+        .join("absolute-reports")
+        .join("facade-health.md");
+    let output_arg = report_path
+        .to_str()
+        .expect("temporary report path should be valid UTF-8");
+
+    let output = run_raw_in(
+        &bin,
+        project.path(),
+        &["dev", "report", ".", "--output", output_arg],
+    );
+
+    assert!(
+        output.status.success(),
+        "facade report should succeed, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        report_path.exists(),
+        "expected report at {}",
+        report_path.display()
+    );
+
+    let report = std::fs::read_to_string(&report_path)
+        .unwrap_or_else(|error| panic!("failed to read {}: {error}", report_path.display()));
+    assert!(
+        report.contains("RustUse Facade Report"),
+        "missing facade report heading:\n{report}"
+    );
+
+    let default_report_path = project.path().join("rustuse-report.md");
+    assert!(
+        !default_report_path.exists(),
+        "default report should not be created when --output is supplied: {}",
+        default_report_path.display()
+    );
 }

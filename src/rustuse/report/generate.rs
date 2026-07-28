@@ -11,6 +11,7 @@ use crate::rustuse::report::subject::ReportSubject;
 pub(crate) fn generate_report(
     path: &Path,
     subject: ReportSubject,
+    destination: Option<&Path>,
     filter: &IssueFilter,
     output: Output,
 ) -> Result<()> {
@@ -19,11 +20,23 @@ pub(crate) fn generate_report(
     match subject {
         ReportSubject::Facade => {
             let diagnostics = FacadeDiagnostics::inspect(path)?;
-            crate::rustuse::facade::report::generate_markdown_report(&diagnostics, filter, output)
+
+            crate::rustuse::facade::report::generate_markdown_report(
+                &diagnostics,
+                destination,
+                filter,
+                output,
+            )
         },
         ReportSubject::Fleet => {
             let diagnostics = FleetDiagnostics::inspect(path)?;
-            crate::rustuse::fleet::report::generate_markdown_report(&diagnostics, filter, output)
+
+            crate::rustuse::fleet::report::generate_markdown_report(
+                &diagnostics,
+                destination,
+                filter,
+                output,
+            )
         },
     }
     .with_context(|| format!("failed to generate {subject_name} report"))

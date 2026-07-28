@@ -151,6 +151,7 @@ fn run_report(output: Output, context: DevCommandContext) -> Result<()> {
     report::run(
         DevReportArgs {
             path: prompt_path("Path to report", ".")?,
+            output: None,
             fleet: prompt_confirm("Generate a fleet report?", false)?,
             filter: DiagnosticFilterArgs::default(),
         },
