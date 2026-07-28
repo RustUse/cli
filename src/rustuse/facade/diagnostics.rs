@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -137,6 +138,7 @@ impl FacadeDiagnostics {
             .iter()
             .map(|manifest_path| {
                 let crate_info = FacadeCrateInfo::from_manifest(&self.facade, manifest_path);
+
                 let relative_manifest_path = self
                     .facade
                     .relative_path(&crate_info.manifest_path)
@@ -215,10 +217,13 @@ impl FacadeDiagnostics {
     }
 
     fn collect_repository_surface_issues(&mut self) {
+        let specialized_paths = self.specialized_surface_paths();
+
         let missing_files = self
             .repository
             .missing_required_files()
             .into_iter()
+            .filter(|check| !specialized_paths.contains(Path::new(check.path)))
             .map(|check| {
                 (
                     self.facade.root.join(check.path),
@@ -262,6 +267,26 @@ impl FacadeDiagnostics {
                 Some(FacadeFixKind::RestoreStandardDirectory),
             );
         }
+    }
+
+    fn specialized_surface_paths(&self) -> BTreeSet<PathBuf> {
+        self.tooling
+            .surface
+            .iter()
+            .map(|check| PathBuf::from(check.path.as_str()))
+            .chain(
+                self.release
+                    .surface
+                    .iter()
+                    .map(|check| PathBuf::from(check.path.as_str())),
+            )
+            .chain(
+                self.release
+                    .ci_surface
+                    .iter()
+                    .map(|check| PathBuf::from(check.path.as_str())),
+            )
+            .collect()
     }
 
     fn collect_manifest_issues(&mut self) {
@@ -487,8 +512,22 @@ impl FacadeDiagnostics {
         self.push_issue(issue);
     }
 
-    fn push_issue(&mut self, issue: FacadeIssue) {
+    fn push_issue(&mut self, mut issue: FacadeIssue) {
+        if let Some(path) = issue.path.take() {
+            issue.path = Some(self.relative_issue_path(path));
+        }
+
         self.issues.push(issue);
+    }
+
+    fn relative_issue_path(&self, path: PathBuf) -> PathBuf {
+        if !path.is_absolute() {
+            return path;
+        }
+
+        path.strip_prefix(&self.facade.root)
+            .unwrap_or(&path)
+            .to_path_buf()
     }
 }
 

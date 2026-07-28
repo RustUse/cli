@@ -21,10 +21,8 @@ pub struct DevReportArgs {
 pub(crate) fn run(
     args: DevReportArgs,
     output: Output,
-    context: super::DevCommandContext,
+    _context: super::DevCommandContext,
 ) -> Result<()> {
-    let _ = context;
-
     let subject = if args.fleet {
         ReportSubject::Fleet
     } else {

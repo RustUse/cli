@@ -91,10 +91,6 @@ impl FacadeInfo {
         self.crate_count() > 0
     }
 
-    pub(crate) fn status(&self) -> &'static str {
-        self.facade_status().as_str()
-    }
-
     pub(crate) fn facade_status(&self) -> FacadeStatus {
         if !self.has_manifest() {
             FacadeStatus::Error
@@ -134,15 +130,15 @@ pub(crate) struct FacadeCrateInfo {
 
 impl FacadeCrateInfo {
     pub(crate) fn from_manifest(facade: &FacadeInfo, manifest_path: &Path) -> Self {
-        let root = manifest_path.parent().unwrap_or(&facade.root).to_path_buf();
+        let crate_root = manifest_path.parent().unwrap_or(&facade.root).to_path_buf();
 
-        let name = root
+        let name = crate_root
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("<unknown>")
             .to_owned();
 
-        let kind = if name == facade.name {
+        let kind = if manifest_path == facade.manifest_path {
             FacadeCrateKind::Facade
         } else {
             FacadeCrateKind::Child
@@ -151,9 +147,9 @@ impl FacadeCrateInfo {
         Self {
             kind,
             name,
-            readme_path: root.join("README.md"),
-            lib_path: root.join("src/lib.rs"),
-            prelude_path: root.join("src/prelude.rs"),
+            readme_path: crate_root.join("README.md"),
+            lib_path: crate_root.join("src/lib.rs"),
+            prelude_path: crate_root.join("src/prelude.rs"),
             manifest_path: manifest_path.to_path_buf(),
         }
     }
