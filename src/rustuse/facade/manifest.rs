@@ -216,7 +216,8 @@ const fn manifest_issue_mutation(code: FacadeIssueCode) -> Option<ManifestMutati
         | FacadeIssueCode::MissingPackageReadmeFile
         | FacadeIssueCode::MissingDocsRsAllFeatures
         | FacadeIssueCode::InvalidDocsRsAllFeatures
-        | FacadeIssueCode::MissingLintsWorkspace => ManifestMutation::PackageMetadata,
+        | FacadeIssueCode::MissingLintsWorkspace
+        | FacadeIssueCode::InvalidLintsWorkspace => ManifestMutation::PackageMetadata,
 
         _ => return None,
     };
@@ -673,6 +674,36 @@ fn validate_package_readme(package: &toml::Table, report: &mut ManifestFileRepor
     }
 }
 
+fn validate_lints_workspace(manifest: &toml::Value, report: &mut ManifestFileReport) {
+    let Some(lints) = manifest.get("lints") else {
+        report.issues.push(ManifestIssue::warning(
+            FacadeIssueCode::MissingLintsWorkspace,
+            "missing `[lints] workspace = true`",
+        ));
+        return;
+    };
+
+    let Some(lints) = lints.as_table() else {
+        report.issues.push(ManifestIssue::warning(
+            FacadeIssueCode::InvalidLintsWorkspace,
+            "expected `[lints]` to be a table with `workspace = true`",
+        ));
+        return;
+    };
+
+    match lints.get("workspace") {
+        Some(value) if value.as_bool() == Some(true) => {},
+        Some(_) => report.issues.push(ManifestIssue::warning(
+            FacadeIssueCode::InvalidLintsWorkspace,
+            "expected `[lints] workspace = true`",
+        )),
+        None => report.issues.push(ManifestIssue::warning(
+            FacadeIssueCode::MissingLintsWorkspace,
+            "missing `[lints] workspace = true`",
+        )),
+    }
+}
+
 fn validate_workspace_inherited_package_fields(
     manifest: &toml::Value,
     package: &toml::Table,
@@ -682,14 +713,7 @@ fn validate_workspace_inherited_package_fields(
         check_workspace_inherited_package_field(package, field, report);
     }
 
-    if manifest.get("lints").is_some_and(is_workspace_true) {
-        return;
-    }
-
-    report.issues.push(ManifestIssue::warning(
-        FacadeIssueCode::MissingLintsWorkspace,
-        "expected `[lints] workspace = true`",
-    ));
+    validate_lints_workspace(manifest, report);
 }
 
 fn missing_package_field_code(field: &str) -> FacadeIssueCode {
@@ -1396,6 +1420,16 @@ mod tests {
         report.issues.into_iter().map(|issue| issue.code).collect()
     }
 
+    fn lints_workspace_issues(source: &str) -> Vec<ManifestIssue> {
+        let manifest =
+            toml::from_str::<toml::Value>(source).expect("lints fixture should be valid TOML");
+        let mut report = workspace_report();
+
+        validate_lints_workspace(&manifest, &mut report);
+
+        report.issues
+    }
+
     #[test]
     fn canonical_workspace_default_members_are_valid() {
         assert!(default_members_issues("[workspace]\ndefault-members = [\".\"]").is_empty());
@@ -1424,6 +1458,37 @@ mod tests {
                 vec![FacadeIssueCode::InvalidWorkspaceDefaultMembers],
                 "unexpected diagnostics for {source:?}"
             );
+        }
+    }
+
+    #[test]
+    fn canonical_lints_workspace_is_valid() {
+        assert!(lints_workspace_issues("[lints]\nworkspace = true").is_empty());
+    }
+
+    #[test]
+    fn missing_lints_workspace_has_one_diagnostic() {
+        for source in ["", "[lints]"] {
+            let issues = lints_workspace_issues(source);
+
+            assert_eq!(issues.len(), 1, "unexpected diagnostics for {source:?}");
+            assert_eq!(issues[0].code, FacadeIssueCode::MissingLintsWorkspace);
+            assert_eq!(issues[0].repair, Some(ManifestMutation::PackageMetadata));
+        }
+    }
+
+    #[test]
+    fn invalid_lints_workspace_has_one_diagnostic() {
+        for source in [
+            "[lints]\nworkspace = false",
+            "[lints]\nworkspace = \"true\"",
+            "lints = \"invalid\"",
+        ] {
+            let issues = lints_workspace_issues(source);
+
+            assert_eq!(issues.len(), 1, "unexpected diagnostics for {source:?}");
+            assert_eq!(issues[0].code, FacadeIssueCode::InvalidLintsWorkspace);
+            assert_eq!(issues[0].repair, Some(ManifestMutation::PackageMetadata));
         }
     }
 

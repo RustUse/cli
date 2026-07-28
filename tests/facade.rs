@@ -301,6 +301,104 @@ fn dev_fix_repairs_workspace_default_members_from_the_selected_issue() {
 }
 
 #[test]
+fn dev_fix_repairs_invalid_lints_workspace_from_the_selected_issue() {
+    let bin = CliBinary::rustuse();
+    let project = common::TempProject::complete_facade();
+    let facade = project.path().join("use-quant");
+    let manifest_path = facade.join("Cargo.toml");
+
+    let original = std::fs::read_to_string(&manifest_path).expect("failed to read facade manifest");
+
+    let invalid = original.replace("[lints]\nworkspace = true", "[lints]\nworkspace = false");
+
+    assert_ne!(
+        original, invalid,
+        "canonical fixture should contain `[lints] workspace = true`"
+    );
+
+    std::fs::write(&manifest_path, invalid).expect("failed to write invalid facade manifest");
+
+    let dry_run = common::run_raw_in(
+        &bin,
+        &facade,
+        &["dev", "fix", "--code", "invalid-lints-workspace", "."],
+    );
+
+    assert!(
+        dry_run.status.success(),
+        "dry run should succeed: {}",
+        String::from_utf8_lossy(&dry_run.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&dry_run.stdout);
+
+    assert!(stdout.contains("issues selected: 1"), "{stdout}");
+    assert!(stdout.contains("files changed: 1"), "{stdout}");
+
+    let unchanged =
+        std::fs::read_to_string(&manifest_path).expect("failed to read dry-run manifest");
+
+    assert!(
+        unchanged.contains("[lints]\nworkspace = false"),
+        "dry run must not modify Cargo.toml:\n{unchanged}"
+    );
+
+    let write = common::run_raw_in(
+        &bin,
+        &facade,
+        &[
+            "dev",
+            "fix",
+            "--code",
+            "invalid-lints-workspace",
+            "--write",
+            ".",
+        ],
+    );
+
+    assert!(
+        write.status.success(),
+        "write should succeed: {}",
+        String::from_utf8_lossy(&write.stderr)
+    );
+
+    let repaired =
+        std::fs::read_to_string(&manifest_path).expect("failed to read repaired manifest");
+
+    assert!(
+        repaired.contains("[lints]\nworkspace = true"),
+        "repair should set lint inheritance:\n{repaired}"
+    );
+
+    assert!(
+        !repaired.contains("[lints]\nworkspace = false"),
+        "invalid value should be removed:\n{repaired}"
+    );
+
+    assert!(
+        !repaired.contains("[lints.workspace]"),
+        "repair must not create a nested lints.workspace table:\n{repaired}"
+    );
+
+    let second_plan = common::run_raw_in(
+        &bin,
+        &facade,
+        &["dev", "fix", "--code", "invalid-lints-workspace", "."],
+    );
+
+    assert!(
+        second_plan.status.success(),
+        "second plan should succeed: {}",
+        String::from_utf8_lossy(&second_plan.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&second_plan.stdout);
+
+    assert!(stdout.contains("issues selected: 0"), "{stdout}");
+    assert!(stdout.contains("files changed: 0"), "{stdout}");
+}
+
+#[test]
 fn ci_check_deny_warnings_fails_on_incomplete_repo() {
     let bin = CliBinary::rustuse();
     let temp = common::TempProject::new();

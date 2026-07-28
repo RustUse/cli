@@ -274,6 +274,10 @@ define_facade_issue_codes! {
         id: "missing-lints-workspace",
         bucket: PackageShape,
     };
+    InvalidLintsWorkspace => {
+        id: "invalid-lints-workspace",
+        bucket: PackageShape,
+    };
     PackageNameDirectoryMismatch => {
         id: "package-name-directory-mismatch",
         bucket: PackageShape,

@@ -146,21 +146,16 @@ fn repair_workspace_shape(root: &mut toml::Table, facade_name: &str) {
     let workspace = ensure_table(root, "workspace");
 
     set_string_array(workspace, "members", EXPECTED_WORKSPACE_MEMBERS);
-
     set_string_array(workspace, "default-members", EXPECTED_DEFAULT_MEMBERS);
-
     set_string(workspace, "resolver", DEFAULT_RESOLVER);
 
     let package = ensure_table(workspace, "package");
 
     set_string_array_if_missing(package, "authors", DEFAULT_WORKSPACE_AUTHORS);
-
     set_string_if_missing(package, "edition", DEFAULT_EDITION);
     set_string_if_missing(package, "license", DEFAULT_LICENSE);
     set_string_if_missing(package, "rust-version", DEFAULT_RUST_VERSION);
-
     set_string(package, "repository", &facade_repository_url(facade_name));
-
     set_string_array_if_missing(package, "categories", DEFAULT_WORKSPACE_CATEGORIES);
 
     let lints = ensure_table(workspace, "lints");
@@ -231,11 +226,10 @@ fn repair_package_metadata(
     set_workspace_true(package, "categories");
 
     let docs_rs = ensure_dotted_table(root, &["package", "metadata", "docs", "rs"]);
-
     docs_rs.insert("all-features".to_owned(), toml::Value::Boolean(true));
 
     let lints = ensure_table(root, "lints");
-    set_workspace_true(lints, "workspace");
+    set_bool(lints, "workspace", true);
 }
 
 fn repair_facade_wiring(root: &mut toml::Table, child_crates: &[CrateInfo]) {
@@ -260,7 +254,6 @@ fn repair_facade_dependencies(root: &mut toml::Table, child_crates: &[CrateInfo]
         }
 
         dependency.insert("workspace".to_owned(), toml::Value::Boolean(true));
-
         dependency.insert("optional".to_owned(), toml::Value::Boolean(true));
 
         dependencies.insert(dependency_name.to_owned(), toml::Value::Table(dependency));
@@ -296,34 +289,22 @@ fn repair_facade_features(root: &mut toml::Table, child_crates: &[CrateInfo]) {
 
 fn repair_workspace_clippy_lints(clippy: &mut toml::Table) {
     set_lint_table_if_missing(clippy, "all", "warn", -1);
-
     set_lint_table_if_missing(clippy, "cargo", "warn", -1);
-
     set_lint_table_if_missing(clippy, "nursery", "warn", -1);
-
     set_lint_table_if_missing(clippy, "pedantic", "warn", -1);
 
     set_string_if_missing(clippy, "derivable_impls", "allow");
-
     set_string_if_missing(clippy, "doc_markdown", "allow");
-
     set_string_if_missing(clippy, "expect_used", "warn");
-
     set_string_if_missing(clippy, "missing_const_for_fn", "allow");
-
     set_string_if_missing(clippy, "missing_errors_doc", "allow");
-
     set_string_if_missing(clippy, "module_name_repetitions", "allow");
-
     set_string_if_missing(clippy, "multiple_crate_versions", "allow");
-
     set_string_if_missing(clippy, "must_use_candidate", "allow");
-
     set_string_if_missing(clippy, "return_self_not_must_use", "allow");
 
     set_string_if_missing(clippy, "todo", "deny");
     set_string_if_missing(clippy, "unimplemented", "deny");
-
     set_string_if_missing(clippy, "unwrap_used", "warn");
 }
 
@@ -383,12 +364,16 @@ fn set_string_if_missing(table: &mut toml::Table, key: &str, value: &str) {
     set_string(table, key, value);
 }
 
+fn set_bool(table: &mut toml::Table, key: &str, value: bool) {
+    table.insert(key.to_owned(), toml::Value::Boolean(value));
+}
+
 fn set_bool_if_missing(table: &mut toml::Table, key: &str, value: bool) {
     if table.contains_key(key) {
         return;
     }
 
-    table.insert(key.to_owned(), toml::Value::Boolean(value));
+    set_bool(table, key, value);
 }
 
 fn set_string_array(table: &mut toml::Table, key: &str, values: &[&str]) {
@@ -427,7 +412,6 @@ fn set_lint_table_if_missing(table: &mut toml::Table, key: &str, level: &str, pr
     let mut lint = toml::Table::new();
 
     lint.insert("level".to_owned(), toml::Value::String(level.to_owned()));
-
     lint.insert("priority".to_owned(), toml::Value::Integer(priority));
 
     table.insert(key.to_owned(), toml::Value::Table(lint));
