@@ -231,7 +231,7 @@ fn run_action(action: MenuAction, output: Output) -> Result<()> {
         MenuAction::Update => run_update(output),
         MenuAction::Upgrade => run_upgrade(output),
         MenuAction::DevelopmentAndCi => run_development_and_ci(output),
-        MenuAction::Ferris => ferris::run(FerrisArgs {}, output),
+        MenuAction::Ferris => ferris::run(FerrisArgs::default(), output),
         MenuAction::Exit => Ok(()),
     }
 }

@@ -15,12 +15,9 @@ const EXPECTED_WORKSPACE_MEMBERS: &[&str] = &["crates/*"];
 const EXPECTED_DEFAULT_MEMBERS: &[&str] = &["."];
 
 const DEFAULT_WORKSPACE_AUTHORS: &[&str] = &["RustUse Contributors"];
-const DEFAULT_WORKSPACE_CATEGORIES: &[&str] = &["data-structures", "development-tools"];
-
 const DEFAULT_EDITION: &str = "2024";
 const DEFAULT_LICENSE: &str = "MIT OR Apache-2.0";
 const DEFAULT_RUST_VERSION: &str = "1.95.0";
-const DEFAULT_PACKAGE_VERSION: &str = "0.1.0";
 const DEFAULT_RESOLVER: &str = "3";
 
 const INHERITED_PACKAGE_FIELDS: &[&str] = &[
@@ -71,10 +68,6 @@ impl CrateInfo {
             .strip_prefix("use-")
             .unwrap_or(&self.package_name)
             .to_owned()
-    }
-
-    fn effective_version(&self) -> &str {
-        self.version.as_deref().unwrap_or(DEFAULT_PACKAGE_VERSION)
     }
 }
 
@@ -151,12 +144,11 @@ fn repair_workspace_shape(root: &mut toml::Table, facade_name: &str) {
 
     let package = ensure_table(workspace, "package");
 
-    set_string_array_if_missing(package, "authors", DEFAULT_WORKSPACE_AUTHORS);
+    set_string_array_if_missing_or_invalid(package, "authors", DEFAULT_WORKSPACE_AUTHORS);
     set_string_if_missing(package, "edition", DEFAULT_EDITION);
     set_string_if_missing(package, "license", DEFAULT_LICENSE);
     set_string_if_missing(package, "rust-version", DEFAULT_RUST_VERSION);
     set_string(package, "repository", &facade_repository_url(facade_name));
-    set_string_array_if_missing(package, "categories", DEFAULT_WORKSPACE_CATEGORIES);
 
     let lints = ensure_table(workspace, "lints");
 
@@ -172,22 +164,34 @@ fn repair_workspace_dependencies(root: &mut toml::Table, child_crates: &[CrateIn
     let dependencies = ensure_table(workspace, "dependencies");
 
     for child in child_crates {
-        let mut dependency = toml::Table::new();
+        let dependency_name = child.dependency_name();
+        let mut dependency = dependency_table(dependencies.get(dependency_name));
 
-        dependency.insert(
-            "version".to_owned(),
-            toml::Value::String(child.effective_version().to_owned()),
-        );
+        let existing_version = dependency
+            .remove("version")
+            .and_then(|value| value.as_str().map(str::to_owned));
+
+        for source_field in WORKSPACE_DEPENDENCY_SOURCE_FIELDS {
+            dependency.remove(*source_field);
+        }
+
+        let version = child
+            .version
+            .as_deref()
+            .filter(|version| !version.trim().is_empty())
+            .map(str::to_owned)
+            .or(existing_version);
+
+        if let Some(version) = version {
+            dependency.insert("version".to_owned(), toml::Value::String(version));
+        }
 
         dependency.insert(
             "path".to_owned(),
             toml::Value::String(format!("crates/{}", child.dir_name)),
         );
 
-        dependencies.insert(
-            child.dependency_name().to_owned(),
-            toml::Value::Table(dependency),
-        );
+        dependencies.insert(dependency_name.to_owned(), toml::Value::Table(dependency));
     }
 }
 
@@ -197,10 +201,10 @@ fn repair_package_metadata(
     package_name: &str,
     is_facade_package: bool,
 ) {
+    let inherit_categories = !is_facade_package || has_valid_workspace_categories(root);
     let package = ensure_table(root, "package");
 
     set_string_if_missing(package, "name", package_name);
-    set_string_if_missing(package, "version", DEFAULT_PACKAGE_VERSION);
 
     set_bool_if_missing(package, "publish", true);
     set_string_if_missing(package, "readme", "README.md");
@@ -223,7 +227,9 @@ fn repair_package_metadata(
         set_workspace_true(package, field);
     }
 
-    set_workspace_true(package, "categories");
+    if inherit_categories {
+        set_workspace_true(package, "categories");
+    }
 
     let docs_rs = ensure_dotted_table(root, &["package", "metadata", "docs", "rs"]);
     docs_rs.insert("all-features".to_owned(), toml::Value::Boolean(true));
@@ -352,6 +358,39 @@ fn ensure_dotted_table<'a>(table: &'a mut toml::Table, path: &[&str]) -> &'a mut
     current
 }
 
+fn dependency_table(value: Option<&toml::Value>) -> toml::Table {
+    match value {
+        Some(toml::Value::Table(table)) => table.clone(),
+        Some(toml::Value::String(version)) => {
+            let mut table = toml::Table::new();
+            table.insert(
+                "version".to_owned(),
+                toml::Value::String(version.to_owned()),
+            );
+            table
+        },
+        _ => toml::Table::new(),
+    }
+}
+
+fn has_valid_workspace_categories(root: &toml::Table) -> bool {
+    root.get("workspace")
+        .and_then(toml::Value::as_table)
+        .and_then(|workspace| workspace.get("package"))
+        .and_then(toml::Value::as_table)
+        .and_then(|package| package.get("categories"))
+        .and_then(toml::Value::as_array)
+        .is_some_and(|categories| {
+            !categories.is_empty()
+                && categories.len() <= 5
+                && categories.iter().all(|category| {
+                    category
+                        .as_str()
+                        .is_some_and(|category| !category.trim().is_empty())
+                })
+        })
+}
+
 fn set_string(table: &mut toml::Table, key: &str, value: &str) {
     table.insert(key.to_owned(), toml::Value::String(value.to_owned()));
 }
@@ -388,12 +427,20 @@ fn set_string_array(table: &mut toml::Table, key: &str, values: &[&str]) {
     );
 }
 
-fn set_string_array_if_missing(table: &mut toml::Table, key: &str, values: &[&str]) {
-    if table.contains_key(key) {
-        return;
-    }
+fn set_string_array_if_missing_or_invalid(table: &mut toml::Table, key: &str, values: &[&str]) {
+    let is_valid = table
+        .get(key)
+        .and_then(toml::Value::as_array)
+        .is_some_and(|items| {
+            !items.is_empty()
+                && items
+                    .iter()
+                    .all(|item| item.as_str().is_some_and(|item| !item.trim().is_empty()))
+        });
 
-    set_string_array(table, key, values);
+    if !is_valid {
+        set_string_array(table, key, values);
+    }
 }
 
 fn set_workspace_true(table: &mut toml::Table, key: &str) {
