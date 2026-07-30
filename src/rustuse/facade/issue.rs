@@ -103,6 +103,7 @@ impl FacadeIssue {
 pub(crate) enum FacadeIssueSurface {
     Facade,
     Manifest,
+    ManagedFile,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -119,6 +120,9 @@ pub(crate) enum FacadeRepairDescriptor {
         path: PathBuf,
         mutation: ManifestMutation,
     },
+    ManagedFile {
+        path: PathBuf,
+    },
 }
 
 impl FacadeRepairDescriptor {
@@ -127,5 +131,9 @@ impl FacadeRepairDescriptor {
             path: path.into(),
             mutation,
         }
+    }
+
+    pub(crate) fn managed_file(path: impl Into<PathBuf>) -> Self {
+        Self::ManagedFile { path: path.into() }
     }
 }

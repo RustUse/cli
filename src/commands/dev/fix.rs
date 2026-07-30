@@ -86,6 +86,19 @@ pub struct DevFixArgs {
     pub write: bool,
 }
 
+impl DevFixArgs {
+    /// Creates a dry-run fix request for the guided maintainer menu.
+    pub(crate) fn interactive(path: PathBuf) -> Self {
+        Self {
+            path,
+            all: false,
+            codes: Vec::new(),
+            groups: Vec::new(),
+            write: false,
+        }
+    }
+}
+
 pub fn run(args: DevFixArgs, output: Output) -> Result<()> {
     let targets = resolve_targets(&args)?;
 

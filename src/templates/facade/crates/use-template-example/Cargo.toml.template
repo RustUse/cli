@@ -1,0 +1,24 @@
+[package]
+name = "use-bar"
+version = "0.2.0"
+publish = true
+keywords = ["quant", "bar", "ohlc", "ohlcv", "rustuse"]
+description = "Composable RustUse utility for OHLC and OHLCV market bars for quantitative finance"
+homepage = "https://rustuse.org/use-quant/use-bar"
+documentation = "https://docs.rs/use-bar"
+readme = "README.md"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+categories.workspace = true
+
+[dependencies]
+use-market-price = { workspace = true, optional = false }
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true

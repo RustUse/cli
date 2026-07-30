@@ -72,9 +72,9 @@ fn validate_plan(plan: &FacadeFixPlan) -> Result<()> {
     for change in &plan.changes {
         validate_relative_path(&change.path)?;
 
-        if change.contents.is_empty() {
+        if change.created != change.original_contents.is_none() {
             bail!(
-                "planned repair for `{}` has empty contents",
+                "planned repair for `{}` has inconsistent creation state",
                 change.path.display()
             );
         }
@@ -90,11 +90,29 @@ fn validate_original_contents(plan: &FacadeFixPlan, change: &PlannedFileChange) 
 
     match (&change.original_contents, fs::read_to_string(&path)) {
         (Some(expected), Ok(actual)) if actual == *expected => Ok(()),
-        (None, Err(error)) if error.kind() == ErrorKind::NotFound => Ok(()),
-        (Some(_), Ok(_)) | (Some(_), Err(_)) | (None, Ok(_)) => bail!(
+
+        (Some(_), Ok(_)) => bail!(
             "facade repair plan is stale because `{}` changed after planning",
             change.path.display()
         ),
+
+        (Some(_), Err(error)) if error.kind() == ErrorKind::NotFound => {
+            bail!(
+                "facade repair plan is stale because `{}` changed after planning",
+                change.path.display()
+            )
+        },
+
+        (Some(_), Err(error)) => Err(error)
+            .with_context(|| format!("failed to verify planned file `{}`", path.display())),
+
+        (None, Ok(_)) => bail!(
+            "facade repair plan is stale because `{}` changed after planning",
+            change.path.display()
+        ),
+
+        (None, Err(error)) if error.kind() == ErrorKind::NotFound => Ok(()),
+
         (None, Err(error)) => Err(error)
             .with_context(|| format!("failed to verify planned file `{}`", path.display())),
     }
@@ -137,4 +155,140 @@ fn validate_relative_path(path: &Path) -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use tempfile::tempdir;
+
+    use super::*;
+
+    fn plan_with_change(root: PathBuf, change: PlannedFileChange) -> FacadeFixPlan {
+        FacadeFixPlan {
+            root,
+            files_inspected: 1,
+            files_unchanged: 0,
+            source_issues: Vec::new(),
+            changes: vec![change],
+        }
+    }
+
+    #[test]
+    fn apply_creates_missing_file() {
+        let directory = tempdir().expect("temporary directory");
+
+        let plan = plan_with_change(
+            directory.path().to_path_buf(),
+            PlannedFileChange {
+                path: PathBuf::from(".clippy.toml"),
+                contents: "canonical\n".to_owned(),
+                original_contents: None,
+                created: true,
+            },
+        );
+
+        let summary = apply_plan(&plan, FixMode::Write).expect("apply plan");
+
+        assert_eq!(
+            fs::read_to_string(directory.path().join(".clippy.toml")).expect("read created file"),
+            "canonical\n"
+        );
+        assert_eq!(summary.files_written(), 1);
+        assert_eq!(summary.files_created, 1);
+    }
+
+    #[test]
+    fn dry_run_does_not_create_file() {
+        let directory = tempdir().expect("temporary directory");
+
+        let plan = plan_with_change(
+            directory.path().to_path_buf(),
+            PlannedFileChange {
+                path: PathBuf::from(".clippy.toml"),
+                contents: "canonical\n".to_owned(),
+                original_contents: None,
+                created: true,
+            },
+        );
+
+        let summary = apply_plan(&plan, FixMode::DryRun).expect("preview plan");
+
+        assert!(!directory.path().join(".clippy.toml").exists());
+        assert_eq!(summary.files_written(), 0);
+    }
+
+    #[test]
+    fn apply_replaces_unchanged_original_file() {
+        let directory = tempdir().expect("temporary directory");
+        let path = directory.path().join(".clippy.toml");
+
+        fs::write(&path, "old\n").expect("write original file");
+
+        let plan = plan_with_change(
+            directory.path().to_path_buf(),
+            PlannedFileChange {
+                path: PathBuf::from(".clippy.toml"),
+                contents: "canonical\n".to_owned(),
+                original_contents: Some("old\n".to_owned()),
+                created: false,
+            },
+        );
+
+        apply_plan(&plan, FixMode::Write).expect("apply plan");
+
+        assert_eq!(
+            fs::read_to_string(path).expect("read repaired file"),
+            "canonical\n"
+        );
+    }
+
+    #[test]
+    fn apply_rejects_file_modified_after_planning() {
+        let directory = tempdir().expect("temporary directory");
+        let path = directory.path().join(".clippy.toml");
+
+        fs::write(&path, "old\n").expect("write original file");
+
+        let plan = plan_with_change(
+            directory.path().to_path_buf(),
+            PlannedFileChange {
+                path: PathBuf::from(".clippy.toml"),
+                contents: "canonical\n".to_owned(),
+                original_contents: Some("old\n".to_owned()),
+                created: false,
+            },
+        );
+
+        fs::write(&path, "new user change\n").expect("modify file after planning");
+
+        let error = apply_plan(&plan, FixMode::Write).expect_err("stale plan should fail");
+
+        assert!(error.to_string().contains("stale"));
+        assert_eq!(
+            fs::read_to_string(path).expect("read preserved file"),
+            "new user change\n"
+        );
+    }
+
+    #[test]
+    fn apply_creates_nested_parent_directories() {
+        let directory = tempdir().expect("temporary directory");
+
+        let plan = plan_with_change(
+            directory.path().to_path_buf(),
+            PlannedFileChange {
+                path: PathBuf::from(".github/workflows/ci.yml"),
+                contents: "name: CI\n".to_owned(),
+                original_contents: None,
+                created: true,
+            },
+        );
+
+        apply_plan(&plan, FixMode::Write).expect("apply plan");
+
+        assert!(directory.path().join(".github/workflows/ci.yml").is_file());
+    }
 }

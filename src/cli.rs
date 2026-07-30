@@ -46,6 +46,13 @@ pub(crate) struct Cli {
     )]
     pub non_interactive: bool,
 
+    #[arg(
+        long,
+        global = true,
+        help = "Operate across all RustUse projects discovered beneath the selected root."
+    )]
+    pub fleet: bool,
+
     #[command(subcommand)]
     pub command: Option<Commands>,
 }
@@ -70,6 +77,19 @@ mod tests {
             about.as_deref(),
             Some("RustUse command-line adoption and maintenance helper")
         );
+    }
+
+    #[test]
+    fn cli_has_global_fleet_option() {
+        let command = Cli::command();
+
+        let fleet = command
+            .get_arguments()
+            .find(|argument| argument.get_id() == "fleet")
+            .expect("expected the global --fleet option");
+
+        assert_eq!(fleet.get_long(), Some("fleet"));
+        assert!(fleet.is_global_set());
     }
 
     #[test]

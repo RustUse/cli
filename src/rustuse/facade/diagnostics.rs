@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
+use super::managed_files;
 use crate::rustuse::adapter::github::workflows::{GitHubWorkflowReport, inspect_github_workflows};
 use crate::rustuse::adapter::gitlab::{GitLabReport, inspect_gitlab};
 use crate::rustuse::facade::codes::FacadeIssueCode;
@@ -21,6 +22,7 @@ use crate::rustuse::facade::non_standard::{
     NonStandardPathKind, NonStandardPathReport, NonStandardPathRule, inspect_non_standard_paths,
 };
 use crate::rustuse::facade::release::{ReleaseSurfaceReport, inspect_release_surface};
+use crate::rustuse::template::{TemplateScope, facade_template, facade_templates};
 use crate::rustuse::utils::tooling::{ToolingSurfaceReport, inspect_tooling_surface};
 
 const FACADE_NON_STANDARD_PATHS: &[NonStandardPathRule] = &[
@@ -35,6 +37,10 @@ const FACADE_NON_STANDARD_PATHS: &[NonStandardPathRule] = &[
         recommendation: "Remove the Makefile; use Cargo commands or repository scripts instead.",
     },
 ];
+
+fn is_managed_repair_path(path: &Path) -> bool {
+    facade_template(path, TemplateScope::Repair).is_some()
+}
 
 #[derive(Debug)]
 pub(crate) struct FacadeDiagnostics {
@@ -87,7 +93,7 @@ impl FacadeDiagnostics {
             issues: Vec::new(),
         };
 
-        diagnostics.collect_issues();
+        diagnostics.collect_issues()?;
 
         Ok(diagnostics)
     }
@@ -154,15 +160,28 @@ impl FacadeDiagnostics {
             .collect()
     }
 
-    fn collect_issues(&mut self) {
+    fn collect_managed_file_issues(&mut self) -> Result<()> {
+        let issues = managed_files::inspect_managed_files(&self.facade.root)?;
+
+        for issue in issues {
+            self.push_issue(issue);
+        }
+
+        Ok(())
+    }
+
+    fn collect_issues(&mut self) -> Result<()> {
         self.collect_facade_shape_issues();
         self.collect_repository_surface_issues();
         self.collect_manifest_issues();
         self.collect_crate_documentation_issues();
+        self.collect_managed_file_issues()?;
         self.collect_tooling_issues();
         self.collect_ci_cd_issues();
         self.collect_release_issues();
         self.collect_non_standard_path_issues();
+
+        Ok(())
     }
 
     fn collect_facade_shape_issues(&mut self) {
@@ -272,6 +291,10 @@ impl FacadeDiagnostics {
                     .chain(self.github_workflows.required_workflows.iter())
                     .map(|check| PathBuf::from(check.path.as_str())),
             )
+            .chain(
+                facade_templates(TemplateScope::Repair)
+                    .map(|template| PathBuf::from(template.destination)),
+            )
             .collect()
     }
 
@@ -357,6 +380,7 @@ impl FacadeDiagnostics {
             .surface
             .iter()
             .filter(|check| !check.present)
+            .filter(|check| !is_managed_repair_path(Path::new(check.path.as_str())))
             .map(|check| {
                 (
                     self.facade.root.join(check.path.as_str()),

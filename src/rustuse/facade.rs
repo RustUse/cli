@@ -5,6 +5,7 @@ pub(crate) mod fix;
 pub(crate) mod inspect;
 pub(crate) mod issue;
 pub(crate) mod layout;
+pub(crate) mod managed_files;
 pub(crate) mod manifest;
 pub(crate) mod model;
 pub(crate) mod non_standard;

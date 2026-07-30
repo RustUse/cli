@@ -1,4 +1,5 @@
-//! Provides maintainer workflows for inspecting, reporting on, and repairing RustUse repositories.
+//! Provides maintainer workflows for inspecting, reporting on, and repairing
+//! RustUse repositories.
 
 use anyhow::Result;
 use clap::{Args, Subcommand};
@@ -10,6 +11,7 @@ pub mod fix;
 pub mod inspect;
 pub mod interactive;
 pub mod new;
+pub mod repair;
 pub mod report;
 pub mod setup;
 
@@ -24,7 +26,7 @@ pub enum DevCommands {
     /// Run checks on one RustUse facade repository.
     Check(check::DevCheckArgs),
 
-    /// Run fixes on one RustUse facade repository.
+    /// Fix supported issues in one RustUse facade repository.
     Fix(fix::DevFixArgs),
 
     /// Inspect one RustUse facade repository.
@@ -33,10 +35,13 @@ pub enum DevCommands {
     /// Create a new RustUse facade repository.
     New(new::DevNewArgs),
 
+    /// Repair supported issues in one RustUse facade repository.
+    Repair(repair::DevRepairArgs),
+
     /// Generate a RustUse development report.
     Report(report::DevReportArgs),
 
-    /// Setup RustUse maintainer workspace.
+    /// Set up the RustUse maintainer workspace.
     Setup(setup::DevSetupArgs),
 }
 
@@ -64,6 +69,7 @@ fn run_command(command: DevCommands, output: Output, context: DevCommandContext)
         DevCommands::Fix(args) => fix::run(args, output),
         DevCommands::Inspect(args) => inspect::run(args, output),
         DevCommands::New(args) => new::run(args, output),
+        DevCommands::Repair(args) => repair::run(args, output),
         DevCommands::Report(args) => report::run(args, output, context),
         DevCommands::Setup(args) => setup::run(args, output),
     }

@@ -41,6 +41,7 @@ impl IssueFilter {
 pub(crate) enum DiagnosticSurface {
     Facade,
     Manifest,
+    ManagedFile,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -65,6 +66,7 @@ impl<'a> DiagnosticIssueRef<'a> {
             surface: match issue.surface {
                 FacadeIssueSurface::Facade => DiagnosticSurface::Facade,
                 FacadeIssueSurface::Manifest => DiagnosticSurface::Manifest,
+                FacadeIssueSurface::ManagedFile => DiagnosticSurface::ManagedFile,
             },
             repairable: issue.repair.is_some(),
         }

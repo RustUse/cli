@@ -10,6 +10,7 @@ pub(crate) enum FacadeIssueBucket {
     RepositoryShape,
     ToolingSurface,
     ReleaseSurface,
+    ManagedFiles,
 }
 
 impl FacadeIssueBucket {
@@ -22,6 +23,7 @@ impl FacadeIssueBucket {
             Self::RepositoryShape => "Repository shape",
             Self::ToolingSurface => "Tooling surface",
             Self::ReleaseSurface => "Release surface",
+            Self::ManagedFiles => "Managed files",
         }
     }
 }
@@ -38,6 +40,7 @@ impl FromStr for FacadeIssueBucket {
             "repository-shape" => Ok(Self::RepositoryShape),
             "tooling-surface" => Ok(Self::ToolingSurface),
             "release-surface" => Ok(Self::ReleaseSurface),
+            "managed-files" => Ok(Self::ManagedFiles),
             _ => Err(format!("unknown facade issue bucket: {value}")),
         }
     }
@@ -108,6 +111,14 @@ macro_rules! define_facade_issue_codes {
 }
 
 define_facade_issue_codes! {
+    MissingManagedFile => {
+        id: "missing-managed-file",
+        bucket: ManagedFiles,
+    };
+    InvalidManagedFile => {
+        id: "invalid-managed-file",
+        bucket: ManagedFiles,
+    };
     MissingStandardWorkspaceMember => {
         id: "missing-standard-workspace-member",
         bucket: WorkspaceShape,
@@ -457,7 +468,7 @@ impl FromStr for FacadeIssueCode {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::ALL_FACADE_ISSUE_CODES;
+    use super::{ALL_FACADE_ISSUE_CODES, FacadeIssueBucket};
 
     #[test]
     fn facade_issue_code_ids_are_unique() {
@@ -494,6 +505,24 @@ mod tests {
                 }),
                 "facade issue code is not lowercase kebab-case: {id}"
             );
+        }
+    }
+
+    #[test]
+    fn facade_issue_bucket_ids_parse() {
+        let cases = [
+            ("workspace-shape", FacadeIssueBucket::WorkspaceShape),
+            ("facade-wiring", FacadeIssueBucket::FacadeWiring),
+            ("package-shape", FacadeIssueBucket::PackageShape),
+            ("category-metadata", FacadeIssueBucket::CategoryMetadata),
+            ("repository-shape", FacadeIssueBucket::RepositoryShape),
+            ("tooling-surface", FacadeIssueBucket::ToolingSurface),
+            ("release-surface", FacadeIssueBucket::ReleaseSurface),
+            ("managed-files", FacadeIssueBucket::ManagedFiles),
+        ];
+
+        for (id, expected) in cases {
+            assert_eq!(id.parse(), Ok(expected));
         }
     }
 }

@@ -6,13 +6,14 @@ use std::str::FromStr;
 
 use crate::rustuse::facade::codes::FacadeIssueCode;
 
-/// A supported group of facade manifest repairs.
+/// A supported group of facade repairs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FacadeFixGroup {
     FacadeWiring,
     WorkspaceShape,
     WorkspaceDependencies,
     PackageMetadata,
+    ManagedFiles,
 }
 
 impl FacadeFixGroup {
@@ -22,6 +23,7 @@ impl FacadeFixGroup {
             Self::WorkspaceShape => "workspace-shape",
             Self::WorkspaceDependencies => "workspace-dependencies",
             Self::PackageMetadata => "package-metadata",
+            Self::ManagedFiles => "managed-files",
         }
     }
 }
@@ -41,6 +43,7 @@ impl FromStr for FacadeFixGroup {
             "workspace-shape" => Ok(Self::WorkspaceShape),
             "workspace-dependencies" => Ok(Self::WorkspaceDependencies),
             "package-metadata" => Ok(Self::PackageMetadata),
+            "managed-files" => Ok(Self::ManagedFiles),
             _ => Err(format!("unknown facade repair group: {value}")),
         }
     }
@@ -304,5 +307,18 @@ mod tests {
             FacadeFixGroup::WorkspaceDependencies.to_string(),
             "workspace-dependencies"
         );
+    }
+
+    #[test]
+    fn parses_managed_files_group() {
+        assert_eq!(
+            FacadeFixTarget::from_str("managed-files"),
+            Ok(FacadeFixTarget::Group(FacadeFixGroup::ManagedFiles))
+        );
+    }
+
+    #[test]
+    fn managed_files_group_display_uses_canonical_id() {
+        assert_eq!(FacadeFixGroup::ManagedFiles.to_string(), "managed-files");
     }
 }

@@ -87,7 +87,7 @@ pub fn run_help(bin: &CliBinary, args: &[&str]) -> String {
 
 /// A throwaway temporary directory used as a CLI working tree.
 ///
-/// The directory (and everything inside it) is removed on drop.
+/// The directory and everything inside it are removed on drop.
 pub struct TempProject {
     root: PathBuf,
 }
@@ -115,48 +115,86 @@ impl TempProject {
         Self { root }
     }
 
-    /// Creates a temporary facade repository fixture (root is the facade).
+    /// Creates a temporary facade repository fixture whose root is the facade.
     ///
     /// The manifest package name uses the `use-` prefix so facade detection
     /// works regardless of the randomized directory name.
     pub fn facade(name: &str) -> Self {
         let project = Self::new();
+
         project.create_dir("crates");
         project.write(
             "Cargo.toml",
             &format!("[package]\nname = \"use-{name}\"\nversion = \"0.1.0\"\n"),
         );
+
         project
     }
 
-    /// Creates a temporary `RustUse` root containing one `use-<name>` facade.
+    /// Creates a temporary RustUse root containing one `use-<name>` facade.
     pub fn root_with_facade(name: &str) -> Self {
         let project = Self::new();
         let facade = format!("use-{name}");
+
         project.create_dir(&format!("{facade}/crates"));
         project.write(
             &format!("{facade}/Cargo.toml"),
             &format!("[package]\nname = \"{facade}\"\nversion = \"0.1.0\"\n"),
         );
+
         project
     }
 
     /// Creates a complete canonical `use-quant` facade repository.
     pub fn complete_facade() -> Self {
+        const MANAGED_ROOT_FILES: &[(&str, &str)] = &[
+            (
+                ".clippy.toml",
+                include_str!("../../src/templates/facade/.clippy.toml"),
+            ),
+            (
+                ".editorconfig",
+                include_str!("../../src/templates/facade/.editorconfig"),
+            ),
+            (
+                ".gitattributes",
+                include_str!("../../src/templates/facade/.gitattributes"),
+            ),
+            (
+                ".gitleaks.toml",
+                include_str!("../../src/templates/facade/.gitleaks.toml"),
+            ),
+            (
+                ".markdownlintignore",
+                include_str!("../../src/templates/facade/.markdownlintignore"),
+            ),
+            (
+                ".rustfmt.toml",
+                include_str!("../../src/templates/facade/.rustfmt.toml"),
+            ),
+            (
+                ".taplo.toml",
+                include_str!("../../src/templates/facade/.taplo.toml"),
+            ),
+            (
+                ".trivyignore",
+                include_str!("../../src/templates/facade/.trivyignore"),
+            ),
+            (
+                "deny.toml",
+                include_str!("../../src/templates/facade/deny.toml"),
+            ),
+            (
+                "rust-toolchain.toml",
+                include_str!("../../src/templates/facade/rust-toolchain.toml"),
+            ),
+        ];
+
         const REQUIRED_ROOT_FILES: &[&str] = &[
-            ".clippy.toml",
-            ".editorconfig",
-            ".gitattributes",
             ".gitignore",
-            ".gitleaks.toml",
-            ".markdownlintignore",
-            ".rustfmt.toml",
-            ".taplo.toml",
-            ".trivyignore",
             "Cargo.lock",
             "CHANGELOG.md",
             "CONTRIBUTING.md",
-            "deny.toml",
             "GOVERNANCE.md",
             "LICENSE",
             "LICENSE-APACHE",
@@ -166,8 +204,8 @@ impl TempProject {
             "release-plz.toml",
             "RELEASE.md",
             "RELEASING.md",
-            "rust-toolchain.toml",
         ];
+
         const REQUIRED_WORKFLOWS: &[&str] = &[
             "advisory-rust-quality.yml",
             "cargo-audit.yml",
@@ -186,6 +224,7 @@ impl TempProject {
         ];
 
         let project = Self::root_with_facade("quant");
+
         let root_manifest =
             include_str!("../fixtures/facade-manifest/canonical-use-quant/Cargo.toml");
         let child_manifest = include_str!(
@@ -194,14 +233,20 @@ impl TempProject {
 
         project.write("use-quant/Cargo.toml", root_manifest);
         project.write("use-quant/crates/use-math/Cargo.toml", child_manifest);
+
         project.create_dir("use-quant/.git");
         project.create_dir("use-quant/.cargo");
+
+        for (file, contents) in MANAGED_ROOT_FILES {
+            project.write(&format!("use-quant/{file}"), contents);
+        }
 
         for file in REQUIRED_ROOT_FILES {
             project.write(&format!("use-quant/{file}"), "fixture\n");
         }
 
         project.write("use-quant/.github/dependabot.yml", "version: 2\n");
+
         for workflow in REQUIRED_WORKFLOWS {
             project.write(
                 &format!("use-quant/.github/workflows/{workflow}"),
@@ -214,6 +259,7 @@ impl TempProject {
             "#![forbid(unsafe_code)]\npub mod prelude;\n",
         );
         project.write("use-quant/src/prelude.rs", "pub use use_math::*;\n");
+
         project.write("use-quant/crates/use-math/README.md", "# use-math\n");
         project.write(
             "use-quant/crates/use-math/src/lib.rs",
@@ -239,7 +285,7 @@ impl TempProject {
         std::fs::write(path, contents).expect("failed to write fixture file");
     }
 
-    /// Creates a directory (and parents) at `relative` inside the project.
+    /// Creates a directory and its parents at `relative` inside the project.
     pub fn create_dir(&self, relative: &str) {
         std::fs::create_dir_all(self.root.join(relative)).expect("failed to create fixture dir");
     }

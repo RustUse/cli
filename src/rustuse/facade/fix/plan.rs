@@ -1,11 +1,13 @@
 //! Builds a repair plan for one RustUse facade repository.
 //!
-//! Planning is read-only. This module discovers child crates, combines the
-//! selected repair groups, asks the manifest module to produce repaired
-//! contents, and records only files whose contents would change.
+//! Planning is read-only. This module selects repairs from canonical
+//! diagnostics, renders manifest and managed-file changes, and records only
+//! files whose contents would change.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
@@ -17,15 +19,19 @@ use super::model::{
 use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
 use crate::rustuse::facade::issue::{FacadeRepairDescriptor, ManifestMutation};
 use crate::rustuse::facade::manifest::ManifestKind;
+use crate::rustuse::template::{
+    TemplateFile, TemplateKind, TemplateScope, facade_template, normalized_contents,
+};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct ManifestFixSelection {
-    repairs: FacadeManifestRepairs,
+struct FacadeFixSelection {
+    manifest_repairs: FacadeManifestRepairs,
     child_manifest_paths: BTreeSet<PathBuf>,
+    managed_file_paths: BTreeSet<PathBuf>,
     source_issues: Vec<FacadeFixSourceIssue>,
 }
 
-impl ManifestFixSelection {
+impl FacadeFixSelection {
     fn from_diagnostics(
         diagnostics: &FacadeDiagnostics,
         targets: &[FacadeFixTarget],
@@ -33,11 +39,11 @@ impl ManifestFixSelection {
         let mut selection = Self::default();
 
         for issue in &diagnostics.issues {
-            let Some(FacadeRepairDescriptor::Manifest { path, mutation }) = &issue.repair else {
+            let Some(repair) = &issue.repair else {
                 continue;
             };
 
-            if !target_matches(targets, issue.code, *mutation) {
+            if !target_matches(targets, issue.code, repair) {
                 continue;
             }
 
@@ -46,15 +52,22 @@ impl ManifestFixSelection {
                 path: issue.path.clone(),
             });
 
-            if path == Path::new("Cargo.toml") {
-                selection.include_root_mutation(*mutation);
-            } else if *mutation == ManifestMutation::PackageMetadata {
-                selection.child_manifest_paths.insert(path.clone());
-            } else {
-                bail!(
-                    "manifest mutation {mutation:?} cannot target child manifest `{}`",
-                    path.display()
-                );
+            match repair {
+                FacadeRepairDescriptor::Manifest { path, mutation } => {
+                    if path == Path::new("Cargo.toml") {
+                        selection.include_root_mutation(*mutation);
+                    } else if *mutation == ManifestMutation::PackageMetadata {
+                        selection.child_manifest_paths.insert(path.clone());
+                    } else {
+                        bail!(
+                            "manifest mutation {mutation:?} cannot target child manifest `{}`",
+                            path.display()
+                        );
+                    }
+                },
+                FacadeRepairDescriptor::ManagedFile { path } => {
+                    selection.managed_file_paths.insert(path.clone());
+                },
             }
         }
 
@@ -63,12 +76,18 @@ impl ManifestFixSelection {
 
     fn include_root_mutation(&mut self, mutation: ManifestMutation) {
         match mutation {
-            ManifestMutation::FacadeWiring => self.repairs.facade_wiring = true,
-            ManifestMutation::WorkspaceShape => self.repairs.workspace_shape = true,
-            ManifestMutation::WorkspaceDependencies => {
-                self.repairs.workspace_dependencies = true;
+            ManifestMutation::FacadeWiring => {
+                self.manifest_repairs.facade_wiring = true;
             },
-            ManifestMutation::PackageMetadata => self.repairs.package_metadata = true,
+            ManifestMutation::WorkspaceShape => {
+                self.manifest_repairs.workspace_shape = true;
+            },
+            ManifestMutation::WorkspaceDependencies => {
+                self.manifest_repairs.workspace_dependencies = true;
+            },
+            ManifestMutation::PackageMetadata => {
+                self.manifest_repairs.package_metadata = true;
+            },
         }
     }
 }
@@ -76,31 +95,46 @@ impl ManifestFixSelection {
 fn target_matches(
     targets: &[FacadeFixTarget],
     issue_code: crate::rustuse::facade::codes::FacadeIssueCode,
-    mutation: ManifestMutation,
+    repair: &FacadeRepairDescriptor,
 ) -> bool {
     targets.is_empty()
         || targets.iter().any(|target| match target {
             FacadeFixTarget::Issue(code) => *code == issue_code,
-            FacadeFixTarget::Group(group) => group_matches_mutation(*group, mutation),
+            FacadeFixTarget::Group(group) => group_matches_repair(*group, repair),
         })
 }
 
-const fn group_matches_mutation(group: FacadeFixGroup, mutation: ManifestMutation) -> bool {
+const fn group_matches_repair(group: FacadeFixGroup, repair: &FacadeRepairDescriptor) -> bool {
     matches!(
-        (group, mutation),
-        (FacadeFixGroup::FacadeWiring, ManifestMutation::FacadeWiring)
-            | (
-                FacadeFixGroup::WorkspaceShape,
-                ManifestMutation::WorkspaceShape
-            )
-            | (
-                FacadeFixGroup::WorkspaceDependencies,
-                ManifestMutation::WorkspaceDependencies
-            )
-            | (
-                FacadeFixGroup::PackageMetadata,
-                ManifestMutation::PackageMetadata
-            )
+        (group, repair),
+        (
+            FacadeFixGroup::FacadeWiring,
+            FacadeRepairDescriptor::Manifest {
+                mutation: ManifestMutation::FacadeWiring,
+                ..
+            }
+        ) | (
+            FacadeFixGroup::WorkspaceShape,
+            FacadeRepairDescriptor::Manifest {
+                mutation: ManifestMutation::WorkspaceShape,
+                ..
+            }
+        ) | (
+            FacadeFixGroup::WorkspaceDependencies,
+            FacadeRepairDescriptor::Manifest {
+                mutation: ManifestMutation::WorkspaceDependencies,
+                ..
+            }
+        ) | (
+            FacadeFixGroup::PackageMetadata,
+            FacadeRepairDescriptor::Manifest {
+                mutation: ManifestMutation::PackageMetadata,
+                ..
+            }
+        ) | (
+            FacadeFixGroup::ManagedFiles,
+            FacadeRepairDescriptor::ManagedFile { .. }
+        )
     )
 }
 
@@ -177,7 +211,7 @@ pub(crate) fn build_plan(
 ) -> Result<FacadeFixPlan> {
     let root = diagnostics.facade.root.clone();
     let facade_name = diagnostics.facade.name.clone();
-    let selection = ManifestFixSelection::from_diagnostics(diagnostics, &options.targets)?;
+    let selection = FacadeFixSelection::from_diagnostics(diagnostics, &options.targets)?;
     let all_child_crates = child_crates(diagnostics)?;
     let wiring_child_crates = all_child_crates
         .iter()
@@ -193,15 +227,16 @@ pub(crate) fn build_plan(
         changes: Vec::new(),
     };
 
-    if !selection.repairs.is_empty() {
+    if !selection.manifest_repairs.is_empty() {
         let manifest_path = Path::new("Cargo.toml");
         let original = manifest_original(diagnostics, manifest_path)?;
+
         plan_facade_manifest(
             &mut plan,
             &root,
             &facade_name,
             &wiring_child_crates,
-            selection.repairs,
+            selection.manifest_repairs,
             original,
         )?;
     }
@@ -209,7 +244,20 @@ pub(crate) fn build_plan(
     for manifest_path in selection.child_manifest_paths {
         let child = child_by_path(&root, &all_child_crates, &manifest_path)?;
         let original = manifest_original(diagnostics, &manifest_path)?;
+
         plan_child_manifest(&mut plan, &root, &facade_name, child, original)?;
+    }
+
+    for managed_file_path in selection.managed_file_paths {
+        let template =
+            facade_template(&managed_file_path, TemplateScope::Repair).with_context(|| {
+                format!(
+                    "no repair template is registered for `{}`",
+                    managed_file_path.display()
+                )
+            })?;
+
+        plan_managed_file(&mut plan, &root, template)?;
     }
 
     plan.changes
@@ -255,6 +303,53 @@ fn plan_child_manifest(
     let rendered = manifest::repair_child_manifest(manifest_path, original, facade_name, child)?;
 
     record_file_result(plan, root, manifest_path, original, rendered)
+}
+
+fn plan_managed_file(plan: &mut FacadeFixPlan, root: &Path, template: &TemplateFile) -> Result<()> {
+    if template.kind != TemplateKind::Static {
+        bail!(
+            "repair template `{}` is not a static managed file",
+            template.destination
+        );
+    }
+
+    let destination_path = Path::new(template.destination);
+    validate_template_destination(destination_path)?;
+
+    let path = root.join(destination_path);
+    let expected = normalized_contents(template.source);
+
+    plan.files_inspected += 1;
+
+    match fs::read_to_string(&path) {
+        Ok(original) => {
+            if normalized_contents(&original) == expected {
+                plan.files_unchanged += 1;
+                return Ok(());
+            }
+
+            plan.changes.push(PlannedFileChange {
+                path: relative_path(root, &path)?,
+                contents: expected,
+                original_contents: Some(original),
+                created: false,
+            });
+        },
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            plan.changes.push(PlannedFileChange {
+                path: relative_path(root, &path)?,
+                contents: expected,
+                original_contents: None,
+                created: true,
+            });
+        },
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("failed to read managed file `{}`", path.display()));
+        },
+    }
+
+    Ok(())
 }
 
 fn record_file_result(
@@ -303,4 +398,27 @@ fn relative_path(root: &Path, path: &Path) -> Result<PathBuf> {
                 root.display()
             )
         })
+}
+
+fn validate_template_destination(path: &Path) -> Result<()> {
+    if path.is_absolute() {
+        bail!(
+            "managed template destination `{}` must be relative",
+            path.display()
+        );
+    }
+
+    if path.components().any(|component| {
+        matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
+        bail!(
+            "managed template destination `{}` escapes the facade root",
+            path.display()
+        );
+    }
+
+    Ok(())
 }

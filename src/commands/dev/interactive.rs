@@ -13,9 +13,10 @@ use crate::{commands::DiagnosticFilterArgs, output::Output};
 use super::{
     DevCommandContext,
     check::{self, DevCheckArgs},
-    fix,
+    fix::{self, DevFixArgs},
     inspect::{self, DevInspectArgs},
     new::{self, DevNewArgs},
+    repair::{self, DevRepairArgs},
     report::{self, DevReportArgs},
     setup::{self, DevSetupArgs},
 };
@@ -23,8 +24,9 @@ use super::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DevMenuAction {
     Check,
-    Inspect,
     Fix,
+    Inspect,
+    Repair,
     Report,
     Setup,
     New,
@@ -32,10 +34,11 @@ enum DevMenuAction {
 }
 
 impl DevMenuAction {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Check,
-        Self::Inspect,
         Self::Fix,
+        Self::Inspect,
+        Self::Repair,
         Self::Report,
         Self::Setup,
         Self::New,
@@ -45,8 +48,9 @@ impl DevMenuAction {
     const fn label(self) -> &'static str {
         match self {
             Self::Check => "Check a RustUse facade",
-            Self::Inspect => "Inspect a RustUse facade",
             Self::Fix => "Fix a RustUse facade",
+            Self::Inspect => "Inspect a RustUse facade",
+            Self::Repair => "Repair a RustUse facade",
             Self::Report => "Generate a RustUse development report",
             Self::Setup => "Set up a RustUse development workspace",
             Self::New => "Create a new RustUse facade repository",
@@ -110,8 +114,9 @@ fn prompt_dev_menu_action() -> Result<DevMenuAction> {
 fn run_action(action: DevMenuAction, output: Output, context: DevCommandContext) -> Result<()> {
     match action {
         DevMenuAction::Check => run_check(output),
-        DevMenuAction::Inspect => run_inspect(output),
         DevMenuAction::Fix => run_fix(output),
+        DevMenuAction::Inspect => run_inspect(output),
+        DevMenuAction::Repair => run_repair(output),
         DevMenuAction::Report => run_report(output, context),
         DevMenuAction::Setup => run_setup(output),
         DevMenuAction::New => run_new(output),
@@ -129,6 +134,12 @@ fn run_check(output: Output) -> Result<()> {
     )
 }
 
+fn run_fix(output: Output) -> Result<()> {
+    let path = prompt_path("Path to fix", ".")?;
+
+    fix::run(DevFixArgs::interactive(path), output)
+}
+
 fn run_inspect(output: Output) -> Result<()> {
     inspect::run(
         DevInspectArgs {
@@ -139,12 +150,10 @@ fn run_inspect(output: Output) -> Result<()> {
     )
 }
 
-fn run_fix(output: Output) -> Result<()> {
-    let path = prompt_path("Path to fix", ".")?;
-    let targets = fix::select_targets_interactively()?;
-    let write = prompt_confirm("Write changes?", false)?;
+fn run_repair(output: Output) -> Result<()> {
+    let path = prompt_path("Path to repair", ".")?;
 
-    fix::run_with_targets(&path, targets, write, output)
+    repair::run(DevRepairArgs::interactive(path), output)
 }
 
 fn run_report(output: Output, context: DevCommandContext) -> Result<()> {
@@ -221,8 +230,9 @@ mod tests {
             DevMenuAction::ALL,
             [
                 DevMenuAction::Check,
-                DevMenuAction::Inspect,
                 DevMenuAction::Fix,
+                DevMenuAction::Inspect,
+                DevMenuAction::Repair,
                 DevMenuAction::Report,
                 DevMenuAction::Setup,
                 DevMenuAction::New,
