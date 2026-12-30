@@ -12,12 +12,12 @@ pub struct DocsArgs {
     #[arg(value_name = "NAME")]
     pub name: Option<String>,
 
-    /// Resolve the API documentation URL.
-    #[arg(long)]
+    /// Resolve the API documentation URL for NAME.
+    #[arg(long, requires = "name", conflicts_with = "workspace")]
     pub api: bool,
 
-    /// Resolve the workspace documentation URL.
-    #[arg(long)]
+    /// Resolve the workspace documentation URL for NAME, when available.
+    #[arg(long, requires = "name")]
     pub workspace: bool,
 }
 
@@ -40,11 +40,7 @@ struct DocsResponse {
 }
 
 pub fn run(args: DocsArgs, output: Output) -> Result<()> {
-    if args.api && args.workspace {
-        bail!("--api and --workspace cannot be used together");
-    }
-
-    let response = resolve(&args)?;
+    let response = output.result("docs", resolve(&args))?;
 
     if output.is_json() {
         return output.json(&response);

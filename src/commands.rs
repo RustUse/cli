@@ -13,12 +13,10 @@ use crate::{cli::Cli, output::Output};
 
 pub mod add;
 pub mod catalog;
-pub mod check;
 pub mod ci;
 pub mod completions;
 pub mod dev;
 mod diagnostics;
-pub mod diff;
 pub mod docs;
 pub mod doctor;
 pub mod ferris;
@@ -26,10 +24,8 @@ pub mod info;
 pub mod init;
 pub mod interactive;
 pub mod list;
-pub mod outdated;
-pub mod remove;
 pub mod search;
-pub mod update;
+mod unavailable;
 pub mod upgrade;
 
 /// Top-level commands accepted by the `rustuse` executable.
@@ -41,8 +37,8 @@ pub enum Commands {
     /// Discover, inspect, generate, search, and validate the RustUse catalog.
     Catalog(catalog::CatalogArgs),
 
-    /// Check a Cargo project and its optional RustUse tracking state.
-    Check(check::CheckArgs),
+    #[command(hide = true, about = unavailable::CHECK)]
+    Check(unavailable::ReservedArgs),
 
     /// Run stable, non-interactive RustUse validation for CI systems.
     Ci(ci::CiArgs),
@@ -53,13 +49,13 @@ pub enum Commands {
     /// Run RustUse repository maintenance and development workflows.
     Dev(dev::DevArgs),
 
-    /// Compare RustUse crate versions or a facade against its catalog definition.
-    Diff(diff::DiffArgs),
+    #[command(hide = true, about = unavailable::DIFF)]
+    Diff(unavailable::ReservedArgs),
 
     /// Print URLs for RustUse website, API, or workspace documentation.
     Docs(docs::DocsArgs),
 
-    /// Diagnose RustUse CLI, Cargo, and project configuration problems.
+    /// Inspect local project files and validate rustuse.toml when present.
     Doctor(doctor::DoctorArgs),
 
     /// Print a friendly greeting from Ferris.
@@ -72,23 +68,55 @@ pub enum Commands {
     /// Initialize optional RustUse project tracking with `rustuse.toml`.
     Init(init::InitArgs),
 
-    /// Show the current project's optional `rustuse.toml` tracking state.
+    /// List tracked entries or the built-in catalog with --all.
     List(list::ListArgs),
 
-    /// Find outdated RustUse crate and primitive dependencies.
-    Outdated(outdated::OutdatedArgs),
+    #[command(hide = true, about = unavailable::OUTDATED)]
+    Outdated(unavailable::ReservedArgs),
 
-    /// Remove a RustUse crate from a Cargo project.
-    Remove(remove::RemoveArgs),
+    #[command(hide = true, about = unavailable::REMOVE)]
+    Remove(unavailable::ReservedArgs),
 
     /// Search the RustUse catalog for crates and primitives.
     Search(search::SearchArgs),
 
-    /// Update RustUse Cargo dependencies to their latest compatible versions.
-    Update(update::UpdateArgs),
+    #[command(hide = true, about = unavailable::UPDATE)]
+    Update(unavailable::ReservedArgs),
 
-    /// Upgrade the installed RustUse CLI to the latest available release.
+    /// Install rustuse-cli from the registry through Cargo.
     Upgrade(upgrade::UpgradeArgs),
+}
+
+impl Commands {
+    /// Identify the requested operation even when a global flag prevents dispatch.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Add(_) => "add",
+            Self::Catalog(args) => match &args.command {
+                catalog::CatalogCommand::Discover(_) => "catalog discover",
+                catalog::CatalogCommand::Generate(_) => "catalog generate",
+                catalog::CatalogCommand::Check(_) => "catalog check",
+                catalog::CatalogCommand::Info(_) => "catalog info",
+                catalog::CatalogCommand::Search(_) => "catalog search",
+            },
+            Self::Check(_) => "check",
+            Self::Ci(_) => "ci check",
+            Self::Completions(_) => "completions",
+            Self::Dev(args) => args.command.as_ref().map_or("dev", dev::DevCommands::name),
+            Self::Diff(_) => "diff",
+            Self::Docs(_) => "docs",
+            Self::Doctor(_) => "doctor",
+            Self::Ferris(_) => "ferris",
+            Self::Info(_) => "info",
+            Self::Init(_) => "init",
+            Self::List(_) => "list",
+            Self::Outdated(_) => "outdated",
+            Self::Remove(_) => "remove",
+            Self::Search(_) => "search",
+            Self::Update(_) => "update",
+            Self::Upgrade(_) => "upgrade",
+        }
+    }
 }
 
 /// Shared positional argument containing a named RustUse item.
@@ -182,13 +210,7 @@ pub fn run(cli: Cli) -> Result<()> {
             }))
         )
     {
-        let name = match &cli.command {
-            Some(Commands::Dev(args)) => {
-                args.command.as_ref().map_or("dev", dev::DevCommands::name)
-            },
-            Some(Commands::Ci(_)) => "ci check",
-            _ => "rustuse",
-        };
+        let name = cli.command.as_ref().map_or("rustuse", Commands::name);
         return output.result(
             name,
             Err(anyhow::anyhow!(
@@ -204,24 +226,25 @@ pub fn run(cli: Cli) -> Result<()> {
 
 /// Dispatches a selected top-level command to its command adapter.
 fn run_command(command: Commands, output: Output, interaction: Interaction) -> Result<()> {
+    let name = command.name();
     match command {
         Commands::Add(args) => add::run(args, output),
         Commands::Catalog(args) => catalog::run(args, output),
-        Commands::Check(args) => check::run(args, output),
+        Commands::Check(_) => unavailable::reject(name, unavailable::CHECK, output),
         Commands::Ci(args) => ci::run(args, output),
         Commands::Completions(args) => completions::run(args),
         Commands::Dev(args) => dev::run(args, output, interaction),
-        Commands::Diff(args) => diff::run(args, output),
+        Commands::Diff(_) => unavailable::reject(name, unavailable::DIFF, output),
         Commands::Docs(args) => docs::run(args, output),
         Commands::Doctor(args) => doctor::run(args, output),
         Commands::Ferris(args) => ferris::run(args, output),
         Commands::Info(args) => info::run(args, output),
         Commands::Init(args) => init::run(args, output),
         Commands::List(args) => list::run(args, output),
-        Commands::Outdated(args) => outdated::run(args, output),
-        Commands::Remove(args) => remove::run(args, output),
+        Commands::Outdated(_) => unavailable::reject(name, unavailable::OUTDATED, output),
+        Commands::Remove(_) => unavailable::reject(name, unavailable::REMOVE, output),
         Commands::Search(args) => search::run(args, output),
-        Commands::Update(args) => update::run(args, output),
+        Commands::Update(_) => unavailable::reject(name, unavailable::UPDATE, output),
         Commands::Upgrade(args) => upgrade::run(args, output),
     }
 }

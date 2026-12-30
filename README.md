@@ -21,7 +21,7 @@ The RustUse CLI is not a package manager and does not replace Cargo. It is a wor
 Install a local development build from this repository:
 
 ```bash
-cargo install --path . --force
+cargo install --path . --locked --force
 ```
 
 Installing `rustuse-cli` provides two binaries:
@@ -76,10 +76,9 @@ Add the dependency through Cargo:
 rustuse add use-geometry
 ```
 
-Inspect the current project:
+Inspect local project files and optional RustUse configuration with `doctor`.
 
 ```bash
-rustuse check .
 rustuse doctor .
 ```
 
@@ -98,28 +97,24 @@ Run `rustuse <command> --help` for the complete arguments and options supported 
 ```bash
 rustuse search <query> [--limit <count>]
 rustuse info <name>
-rustuse add <crate> [--dry-run]
-rustuse remove [path]
+rustuse add <crate> [--mode cargo] [--dry-run]
 rustuse list [path] [--all]
-rustuse outdated [path]
-rustuse update [path]
 ```
 
 ### Project tools
 
 ```bash
-rustuse init [path] [--dry-run] [--force]
-rustuse check [path]
-rustuse diff [path]
+rustuse init [path] [--cargo-first] [--dry-run] [--force]
 rustuse doctor [path]
-rustuse docs [name] [--api | --workspace]
+rustuse docs
+rustuse docs <name> [--api | --workspace]
 ```
 
 ### Catalog tools
 
 ```bash
 rustuse catalog discover [path]
-rustuse catalog generate [path] [--output <path>]
+rustuse catalog generate [path] [--output <file>]
 rustuse catalog check [path]
 rustuse catalog info <name>
 rustuse catalog search <query> [--limit <count>]
@@ -129,7 +124,7 @@ rustuse catalog search <query> [--limit <count>]
 
 ```bash
 rustuse dev inspect [path]
-rustuse dev check [path] [--deny-warnings]
+rustuse dev check [path] [--kind auto|facade] [--deny-warnings]
 rustuse dev report [path] [--output <path>]
 rustuse dev report [path] --fleet [--output <path>]
 rustuse dev fix [path]
@@ -143,8 +138,7 @@ Run `rustuse dev` without a dev subcommand to open the guided maintainer menu.
 ### Automation
 
 ```bash
-rustuse ci check [path]
-rustuse ci check [path] --deny-warnings
+rustuse ci check [path] [--kind auto|facade] [--deny-warnings]
 ```
 
 ### CLI utilities
@@ -154,6 +148,19 @@ rustuse completions <shell>
 rustuse upgrade [--dry-run]
 rustuse ferris
 ```
+
+### Unavailable in this beta
+
+The names `check`, `diff`, `outdated`, `remove`, `update`, `dev new` and
+`dev setup` are reserved. Source adoption through `add --mode own` is
+also unavailable, including in a dry run. These operations are omitted
+from guided menus and completion suggestions.
+
+Invoking one exits with code 1 before accessing the target or starting
+Cargo. With `--json`, stdout contains one object with `command`,
+`status: "error"`, `code: "not-implemented"` and `message`.
+Use `doctor` to inspect project configuration, `dev check` or `ci check`
+to validate a facade, and Cargo to manage project dependency versions.
 
 ## Global flags
 
@@ -165,7 +172,7 @@ rustuse search geometry --verbose
 
 rustuse --quiet doctor .
 rustuse --json info use-geometry
-rustuse --yes dev fix . --all --write
+rustuse --yes dev fix . --all
 rustuse --non-interactive ci check .
 ```
 
@@ -174,7 +181,7 @@ Available global flags:
 - `-v`, `--verbose` shows additional execution details.
 - `-q`, `--quiet` prints only essential output.
 - `--json` emits machine-readable JSON where supported.
-- `--yes` accepts safe command-specific defaults without prompting.
+- `--yes` skips prompts. Required commands and repair selectors must still be supplied.
 - `--non-interactive` disables prompts and fails when required input has no default.
 - `--fleet` selects a fleet for `dev report`. Other commands reject this flag before doing any work.
 
@@ -186,15 +193,10 @@ Supply an explicit command and any required selectors when using `--yes`,
 
 RustUse crates are adopted through Cargo.
 
-The CLI assists with:
-
-- catalog discovery
-- dependency adoption and removal
-- documentation lookup
-- version inspection and updates
-- optional project tracking
-- repository validation
-- maintainer workflows
+The built-in catalog powers `search`, `info`, `docs`, `add` and `list --all`.
+Use `rustuse list --all` to see which entries this build knows about.
+The local catalog tools can inspect additional repositories without
+changing the built-in catalog.
 
 External projects can depend on RustUse crates through Cargo without adding RustUse-specific configuration.
 
@@ -208,8 +210,8 @@ Searches the RustUse catalog for crates and primitives.
 
 ```bash
 rustuse search geometry
-rustuse search quant
-rustuse search constants
+rustuse search math
+rustuse search slug
 ```
 
 Use `--limit` to restrict the number of results:
@@ -224,70 +226,46 @@ Shows catalog metadata for a RustUse crate, primitive, facade, or package.
 
 ```bash
 rustuse info use-geometry
-rustuse info use-point
+rustuse info use-combinatorics
 ```
 
 ### `add`
 
 Adds a RustUse crate as a Cargo dependency.
 
-RustUse validates the requested catalog entry and delegates dependency installation to Cargo.
+RustUse checks the built-in entry for Cargo support and runs `cargo add <name>` in the current directory. It leaves `rustuse.toml` unchanged.
 
 ```bash
 rustuse add use-geometry
-rustuse add use-point
+rustuse add use-combinatorics
 ```
 
-Preview the operation without modifying the project:
+A preview checks the catalog entry without invoking Cargo. It cannot verify
+registry availability or dependency resolution.
 
 ```bash
 rustuse add use-geometry --dry-run
 ```
 
-### `remove`
-
-Removes a RustUse dependency through the current project workflow.
-
-```bash
-rustuse remove
-```
-
-Use `rustuse remove --help` for the current path and selection options.
-
 ### `list`
 
-Shows RustUse project tracking or catalog entries.
+`rustuse list` reads tracked primitives from the specified directory's
+`rustuse.toml`. It requires that file. Use `--all` to list the built-in
+catalog from any directory.
 
 ```bash
-rustuse list
-rustuse list . --all
+rustuse list .
+rustuse list --all
 ```
-
-### `outdated`
-
-Finds outdated RustUse crate and primitive dependencies.
-
-```bash
-rustuse outdated
-rustuse outdated .
-```
-
-### `update`
-
-Updates RustUse Cargo dependencies used by the current project.
-
-```bash
-rustuse update
-rustuse update .
-```
-
-`update` changes project dependencies. It does not upgrade the installed RustUse CLI.
 
 ## Project tools
 
 ### `init`
 
-Initializes optional RustUse project tracking with `rustuse.toml`.
+Creates `rustuse.toml`, `.rustuse/cache/` and `.rustuse/snapshots/`.
+The generated configuration uses Cargo by default. `--cargo-first` makes
+that choice explicit. An existing configuration is left alone unless you
+supply `--force`, which replaces the file.
 
 ```bash
 rustuse init
@@ -302,34 +280,17 @@ rustuse init --dry-run
 
 RustUse configuration is optional for Cargo-only adoption.
 
-### `check`
-
-Checks a Cargo project and its optional RustUse tracking state.
-
-```bash
-rustuse check
-rustuse check .
-```
-
-### `diff`
-
-Shows differences detected by the current RustUse project workflow.
-
-```bash
-rustuse diff
-rustuse diff .
-```
-
 ### `doctor`
 
-Diagnoses RustUse CLI, Cargo, environment, and project configuration problems.
+Reports the presence of `Cargo.toml`, `rustuse.lock` and tracking directories,
+and parses `rustuse.toml` when present. Use `--json` to read the diagnostic
+status. A completed inspection can exit successfully with a warning or an
+invalid configuration. Use Cargo directly to check a project's build.
 
 ```bash
 rustuse doctor
-rustuse doctor .
+rustuse --json doctor .
 ```
-
-`check` focuses on project state. `doctor` is intended for broader diagnosis of the RustUse environment and configuration.
 
 ### `docs`
 
@@ -344,7 +305,12 @@ rustuse docs use-math --workspace
 
 ## Catalog tools
 
-The catalog command exposes lower-level catalog discovery, generation, inspection, search, and validation workflows.
+Run `catalog discover`, `catalog generate` and `catalog check` from a directory
+containing repositories, or pass that directory as the path. They read the
+`Cargo.toml` files of immediate child directories and select package names
+beginning with `use-`. They do not recurse into `crates/`.
+
+`catalog info` and `catalog search` use the built-in catalog.
 
 ### Discover local entries
 
@@ -352,14 +318,22 @@ The catalog command exposes lower-level catalog discovery, generation, inspectio
 rustuse catalog discover .
 ```
 
-### Generate catalog artifacts
+### Generate a Markdown list
+
+The default output is a sorted bullet list. `--output` writes or replaces a
+file in an existing directory. `--json` changes the response on stdout only.
+The destination file still contains Markdown.
 
 ```bash
 rustuse catalog generate .
-rustuse catalog generate . --output rustuse-catalog.json
+rustuse catalog generate . --output rustuse-catalog.md
 ```
 
-### Validate catalog state
+### Check local package names
+
+The check fails on unreadable or malformed manifests and duplicate local
+`use-*` package names. The JSON field `checked` counts matching packages.
+An empty result is valid.
 
 ```bash
 rustuse catalog check .
@@ -439,7 +413,9 @@ When `--output` is omitted, RustUse writes the report inside the inspected facad
 rustuse-report.md
 ```
 
-When `--output` is supplied, RustUse writes to the specified path. Relative output paths are resolved from the current working directory, and missing parent directories are created.
+Reports write Markdown even with `--json`. Choose a dedicated report path.
+An existing destination is overwritten. Relative `--output` paths resolve
+from the current working directory. Missing parent directories are created.
 
 A facade report may include:
 
@@ -596,7 +572,10 @@ rustuse dev
 
 ## Facade maintenance model
 
-A `use-*` facade should generally be a thin feature-export crate.
+A `use-*` repository contains both the facade package and the workspace
+definition in its root `Cargo.toml`. Focused child packages live under
+`crates/`. The facade exposes them through optional dependencies and
+feature gates.
 
 Child crates own behavior. Facades coordinate the public surface.
 
@@ -610,19 +589,10 @@ Facade responsibilities commonly include:
 - README discovery tables
 - repository-level maintenance files
 
-RustUse checks alignment across surfaces such as:
-
-```text
-crates/use-* directories
-Cargo.toml workspace dependencies
-Cargo.toml facade dependencies
-Cargo.toml features
-src/lib.rs exports
-src/prelude.rs exports
-README child tables
-documentation catalogs
-CI and release configuration
-```
+The CLI checks manifest structure, child dependency and feature wiring,
+managed templates and the presence of expected files. Review Rust
+re-exports, README tables and workflow behavior separately. File presence
+alone cannot verify their contents.
 
 A facade must not contain a child crate with the same package name as the facade itself. For example, `use-quant` must not contain `crates/use-quant`.
 
@@ -683,19 +653,15 @@ The upgrade workflow uses:
 cargo install rustuse-cli --force --locked
 ```
 
-`upgrade` replaces the installed RustUse CLI. `update` changes RustUse dependencies in a project.
+This installs the registry version selected by Cargo and can replace a local
+beta build. The guided menu defaults to a preview. A direct `rustuse upgrade`
+runs Cargo unless you pass `--dry-run`.
 
 ## Generated artifacts
 
-RustUse workflows may generate local development artifacts such as:
-
-```text
-rustuse-report.md
-rustuse-fleet-report.md
-.rustuse/
-```
-
-These are the default report filenames. Use `rustuse dev report --output <path>` to select another destination.
+`dev report` writes `rustuse-report.md` in a facade or `rustuse-fleet-report.md`
+in a fleet by default. Use `--output <path>` to choose a different destination.
+`init` creates project tracking state under `.rustuse/` and in `rustuse.toml`.
 
 Generated reports should be deterministic where practical.
 
@@ -706,55 +672,55 @@ Report files may be committed when they are intentionally used as repository hea
 Format the code:
 
 ```bash
-cargo fmt
+cargo fmt --all
 ```
 
 Verify formatting:
 
 ```bash
-cargo fmt --check
+cargo fmt --all -- --check
 ```
 
 Build the CLI:
 
 ```bash
-cargo build
+cargo build --workspace --locked
 ```
 
 Run tests:
 
 ```bash
-cargo test
+cargo test --workspace --locked
 ```
 
 Run tests with all features:
 
 ```bash
-cargo test --all-features
+cargo test --workspace --all-targets --all-features --locked
 ```
 
 Run Clippy with warnings denied:
 
 ```bash
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 ```
 
 Generate private-item documentation without opening a browser:
 
 ```bash
-cargo doc --no-deps --document-private-items
+cargo doc --workspace --all-features --locked --no-deps --document-private-items
 ```
 
 Generate documentation and open it:
 
 ```bash
-cargo doc --no-deps --document-private-items --open
+cargo doc --workspace --all-features --locked --no-deps --document-private-items --open
 ```
 
 Install the current local build:
 
 ```bash
-cargo install --path . --force
+cargo install --path . --locked --force
 ```
 
 ## Design principles
@@ -762,7 +728,7 @@ cargo install --path . --force
 The CLI is intentionally conservative.
 
 - Inspection, reporting, checking, and dry-run workflows should be safe to repeat.
-- Commands that write managed changes require explicit write-oriented options.
+- Facade repairs require `--write`. Reports write to their selected destination.
 - Cargo remains the dependency and package-management authority.
 - Simple Cargo adoption does not require RustUse configuration.
 - Command modules parse arguments, adapt them into RustUse workflows, and render results.

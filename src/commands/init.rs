@@ -18,7 +18,7 @@ pub struct InitArgs {
     #[arg(default_value = ".", value_name = "PATH")]
     pub path: PathBuf,
 
-    /// Prefer Cargo-mode defaults in rustuse.toml.
+    /// Explicitly select the default Cargo adoption mode.
     #[arg(long)]
     pub cargo_first: bool,
 
@@ -78,7 +78,13 @@ pub fn run(args: InitArgs, output: Output) -> Result<()> {
     let config = config_for(project_name);
 
     if state.has_config && !args.force {
-        let response = response_for(&state, &config, InitStatus::Exists, false, args.force);
+        let response = response_for(
+            &state,
+            &config,
+            InitStatus::Exists,
+            args.dry_run,
+            args.force,
+        );
 
         return render(&output, &response);
     }

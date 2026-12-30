@@ -1,4 +1,4 @@
-//! Diagnoses RustUse installation, project, and environment problems.
+//! Inspects local project files and parses optional RustUse configuration.
 
 use std::path::{Path, PathBuf};
 

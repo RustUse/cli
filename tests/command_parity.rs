@@ -2,49 +2,9 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
-use std::process::Output;
 
-use common::{CliBinary, TempProject, run_raw_in};
+use common::{ENTRIES, Entry, TempProject};
 use serde_json::Value;
-
-#[derive(Clone, Copy, Debug)]
-enum Entry {
-    Rustuse,
-    Plugin,
-    Cargo,
-}
-
-const ENTRIES: [Entry; 3] = [Entry::Rustuse, Entry::Plugin, Entry::Cargo];
-
-impl Entry {
-    fn run(self, root: &Path, args: &[&str]) -> Output {
-        let mut args = args.to_vec();
-        let bin = match self {
-            Self::Rustuse => CliBinary::rustuse(),
-            Self::Plugin => CliBinary::cargo_rustuse(),
-            Self::Cargo => {
-                args.insert(0, "rustuse");
-                CliBinary::cargo_rustuse()
-            },
-        };
-        run_raw_in(&bin, root, &args)
-    }
-
-    fn json(self, root: &Path, args: &[&str], exit: i32) -> Value {
-        let mut args = args.to_vec();
-        args.push("--json");
-        let output = self.run(root, &args);
-        assert_eq!(
-            output.status.code(),
-            Some(exit),
-            "{self:?} {args:?}: {output:?}"
-        );
-        // Reject prompts, duplicate error objects and trailing human output.
-        serde_json::from_slice(&output.stdout)
-            .unwrap_or_else(|error| panic!("{self:?} {args:?}: {error}, {output:?}"))
-    }
-}
 
 #[test]
 fn check_gates_selected_errors_while_inspect_and_report_return_the_findings() {
@@ -315,10 +275,13 @@ fn fleet_flag_is_report_only_in_every_position() {
             vec!["ci", "check"],
             vec!["dev"],
             vec!["init"],
+            vec!["catalog", "check"],
         ] {
+            let name = args.join(" ");
             let mut args = args;
             args.push("--fleet");
             let failure = entry.json(&root, &args, 1);
+            assert_eq!(failure["command"], name);
             assert_eq!(failure["status"], "error");
         }
     }

@@ -1,11 +1,12 @@
 //! RustUse crate and primitive catalog.
 //!
 //! Search and lookup use generated static data so catalog commands work
-//! anywhere, without discovering a local RustUse root. Filesystem discovery of
-//! `use-*` repositories belongs to the scan/report/check/facade workflows.
+//! anywhere. The local discovery, generation and check commands inspect
+//! package names on disk without changing the bundled index.
 
 pub(crate) mod generated;
 pub(crate) mod index;
+pub(crate) mod local;
 pub(crate) mod lookup;
 pub(crate) mod model;
 pub(crate) mod search;

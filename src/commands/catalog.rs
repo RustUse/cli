@@ -1,11 +1,8 @@
 //! Searches, inspects, generates, and validates the RustUse crate catalog.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use serde::Serialize;
 
@@ -23,16 +20,16 @@ pub enum CatalogCommand {
     /// Discover catalog entries from local repositories.
     Discover(CatalogPathArgs),
 
-    /// Generate catalog artifacts.
+    /// Generate a sorted Markdown list of local use-* packages.
     Generate(CatalogGenerateArgs),
 
-    /// Check catalog consistency.
+    /// Read local manifests and check for duplicate use-* package names.
     Check(CatalogPathArgs),
 
-    /// Print one catalog entry.
+    /// Print one entry from the built-in catalog.
     Info(CatalogInfoArgs),
 
-    /// Search catalog entries.
+    /// Search the built-in catalog.
     Search(CatalogSearchArgs),
 }
 
@@ -49,7 +46,7 @@ pub struct CatalogGenerateArgs {
     #[arg(default_value = ".", value_name = "PATH")]
     pub path: PathBuf,
 
-    /// Optional output file or directory.
+    /// Write or overwrite this Markdown file instead of printing the list.
     #[arg(long, value_name = "PATH")]
     pub output: Option<PathBuf>,
 }
@@ -148,8 +145,7 @@ pub fn run(args: CatalogArgs, output: Output) -> Result<()> {
 }
 
 fn discover(args: CatalogPathArgs, output: &Output) -> Result<()> {
-    let mut entries = discover_entries(&args.path)?;
-    entries.sort();
+    let entries = output.result("catalog discover", catalog::local::discover(&args.path))?;
 
     let response = DiscoverResponse {
         command: "catalog discover",
@@ -183,8 +179,7 @@ fn render_discover(output: &Output, response: &DiscoverResponse) -> Result<()> {
 }
 
 fn generate(args: CatalogGenerateArgs, output: &Output) -> Result<()> {
-    let mut entries = discover_entries(&args.path)?;
-    entries.sort();
+    let entries = output.result("catalog generate", catalog::local::discover(&args.path))?;
 
     let contents = entries
         .iter()
@@ -192,8 +187,11 @@ fn generate(args: CatalogGenerateArgs, output: &Output) -> Result<()> {
         .collect::<String>();
 
     let status = if let Some(path) = &args.output {
-        fs::write(path, contents)
-            .with_context(|| format!("failed to write `{}`", path.display()))?;
+        output.result(
+            "catalog generate",
+            fs::write(path, contents)
+                .with_context(|| format!("failed to write `{}`", path.display())),
+        )?;
 
         CatalogStatus::Written
     } else {
@@ -238,19 +236,13 @@ fn render_generate(output: &Output, response: &GenerateResponse) -> Result<()> {
 }
 
 fn check(args: CatalogPathArgs, output: &Output) -> Result<()> {
-    let entries = discover_entries(&args.path)?;
-    let mut sorted = entries.clone();
-    sorted.sort();
-
-    if entries != sorted {
-        bail!("local catalog entries are not deterministic");
-    }
+    let checked = output.result("catalog check", catalog::local::check(&args.path))?;
 
     let response = CheckResponse {
         command: "catalog check",
         status: CatalogStatus::Ok,
         root: args.path,
-        checked: entries.len(),
+        checked,
     };
 
     if output.is_json() {
@@ -262,43 +254,6 @@ fn check(args: CatalogPathArgs, output: &Output) -> Result<()> {
         response.checked,
         package_label(response.checked)
     ))
-}
-
-fn discover_entries(path: &Path) -> Result<Vec<String>> {
-    let mut entries = Vec::new();
-
-    for entry in
-        fs::read_dir(path).with_context(|| format!("failed to read `{}`", path.display()))?
-    {
-        let entry = entry.with_context(|| format!("failed to inspect `{}`", path.display()))?;
-        let child = entry.path();
-        let manifest_path = child.join("Cargo.toml");
-
-        if !child.is_dir() || !manifest_path.is_file() {
-            continue;
-        }
-
-        let raw = fs::read_to_string(&manifest_path)
-            .with_context(|| format!("failed to read `{}`", manifest_path.display()))?;
-
-        let manifest: toml::Value = toml::from_str(&raw)
-            .with_context(|| format!("failed to parse `{}`", manifest_path.display()))?;
-
-        let Some(name) = manifest
-            .get("package")
-            .and_then(toml::Value::as_table)
-            .and_then(|package| package.get("name"))
-            .and_then(toml::Value::as_str)
-        else {
-            continue;
-        };
-
-        if name.starts_with("use-") {
-            entries.push(name.to_owned());
-        }
-    }
-
-    Ok(entries)
 }
 
 fn run_info(args: CatalogInfoArgs, output: &Output) -> Result<()> {

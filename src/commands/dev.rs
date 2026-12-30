@@ -6,13 +6,11 @@ use clap::{Args, Subcommand};
 
 use crate::output::Output;
 
-use super::{Interaction, diagnostics};
+use super::{Interaction, diagnostics, unavailable};
 
 pub mod interactive;
-pub mod new;
 pub mod repair;
 pub mod report;
-pub mod setup;
 
 #[derive(Debug, Args)]
 pub struct DevArgs {
@@ -31,8 +29,8 @@ pub enum DevCommands {
     /// Show facade findings without failing on diagnostic errors.
     Inspect(diagnostics::InspectArgs),
 
-    /// Create a new RustUse facade repository.
-    New(new::DevNewArgs),
+    #[command(hide = true, about = unavailable::NEW)]
+    New(unavailable::ReservedArgs),
 
     /// Preview or write selected facade repairs. Equivalent to dev fix.
     Repair(repair::DevRepairArgs),
@@ -40,8 +38,8 @@ pub enum DevCommands {
     /// Generate a RustUse development report.
     Report(report::DevReportArgs),
 
-    /// Set up the RustUse maintainer workspace.
-    Setup(setup::DevSetupArgs),
+    #[command(hide = true, about = unavailable::SETUP)]
+    Setup(unavailable::ReservedArgs),
 }
 
 impl DevCommands {
@@ -80,8 +78,8 @@ pub(crate) fn run(args: DevArgs, output: Output, interaction: Interaction) -> Re
             repair::run(name, args, output, interaction)
         },
         DevCommands::Inspect(args) => diagnostics::inspect(name, args, output),
-        DevCommands::New(args) => new::run(args, output),
+        DevCommands::New(_) => unavailable::reject(name, unavailable::NEW, output),
         DevCommands::Report(args) => output.result(name, report::run(args, output)),
-        DevCommands::Setup(args) => setup::run(args, output),
+        DevCommands::Setup(_) => unavailable::reject(name, unavailable::SETUP, output),
     }
 }

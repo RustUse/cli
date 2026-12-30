@@ -1,4 +1,4 @@
-//! Lists RustUse dependencies, tracked entries, or available catalog entries.
+//! Lists tracked entries or the built-in catalog.
 
 use std::path::PathBuf;
 

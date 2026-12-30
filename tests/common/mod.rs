@@ -11,6 +11,47 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde_json::Value;
+
+/// The three argument shapes accepted by the installed binaries.
+#[derive(Clone, Copy, Debug)]
+pub enum Entry {
+    Rustuse,
+    Plugin,
+    Cargo,
+}
+
+pub const ENTRIES: [Entry; 3] = [Entry::Rustuse, Entry::Plugin, Entry::Cargo];
+
+impl Entry {
+    pub fn run(self, root: &Path, args: &[&str]) -> Output {
+        let mut args = args.to_vec();
+        let bin = match self {
+            Self::Rustuse => CliBinary::rustuse(),
+            Self::Plugin => CliBinary::cargo_rustuse(),
+            Self::Cargo => {
+                args.insert(0, "rustuse");
+                CliBinary::cargo_rustuse()
+            },
+        };
+        run_raw_in(&bin, root, &args)
+    }
+
+    pub fn json(self, root: &Path, args: &[&str], exit: i32) -> Value {
+        let mut args = args.to_vec();
+        args.push("--json");
+        let output = self.run(root, &args);
+        assert_eq!(
+            output.status.code(),
+            Some(exit),
+            "{self:?} {args:?}: {output:?}"
+        );
+        // Reject prompts, duplicate error objects and trailing human output.
+        serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{self:?} {args:?}: {error}, {output:?}"))
+    }
+}
+
 /// A CLI binary under test (`rustuse` or `cargo-rustuse`).
 pub struct CliBinary {
     path: PathBuf,

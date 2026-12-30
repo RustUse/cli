@@ -8,9 +8,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use dialoguer::{Confirm, Input, Select, theme::ColorfulTheme};
 
-use super::{
-    DevCommands, new::DevNewArgs, repair::DevRepairArgs, report::DevReportArgs, setup::DevSetupArgs,
-};
+use super::{DevCommands, repair::DevRepairArgs, report::DevReportArgs};
 use crate::commands::{
     DiagnosticFilterArgs,
     diagnostics::{CheckArgs, CheckKind, InspectArgs},
@@ -23,20 +21,16 @@ enum DevMenuAction {
     Inspect,
     Repair,
     Report,
-    Setup,
-    New,
     Exit,
 }
 
 impl DevMenuAction {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 6] = [
         Self::Check,
         Self::Fix,
         Self::Inspect,
         Self::Repair,
         Self::Report,
-        Self::Setup,
-        Self::New,
         Self::Exit,
     ];
 
@@ -47,8 +41,6 @@ impl DevMenuAction {
             Self::Inspect => "Inspect a RustUse facade",
             Self::Repair => "Preview facade repairs (dev repair)",
             Self::Report => "Generate a RustUse development report",
-            Self::Setup => "Set up a RustUse development workspace",
-            Self::New => "Create a new RustUse facade repository",
             Self::Exit => "Exit",
         }
     }
@@ -82,12 +74,6 @@ pub(super) fn prompt_command() -> Result<Option<DevCommands>> {
             output: None,
             fleet: prompt_confirm("Generate a fleet report?", false)?,
             filter: DiagnosticFilterArgs::default(),
-        }),
-        DevMenuAction::Setup => DevCommands::Setup(DevSetupArgs {
-            path: prompt_path("Path to RustUse development workspace", ".")?,
-        }),
-        DevMenuAction::New => DevCommands::New(DevNewArgs {
-            path: prompt_path("Path for new facade repository", ".")?,
         }),
         DevMenuAction::Exit => return Ok(None),
     };
@@ -148,7 +134,7 @@ mod tests {
     }
 
     #[test]
-    fn dev_menu_exposes_all_current_dev_commands() {
+    fn dev_menu_exposes_only_implemented_workflows() {
         assert_eq!(
             DevMenuAction::ALL,
             [
@@ -157,8 +143,6 @@ mod tests {
                 DevMenuAction::Inspect,
                 DevMenuAction::Repair,
                 DevMenuAction::Report,
-                DevMenuAction::Setup,
-                DevMenuAction::New,
                 DevMenuAction::Exit,
             ]
         );

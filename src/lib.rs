@@ -101,16 +101,22 @@ mod tests {
     #[test]
     fn direct_cargo_rustuse_args_are_preserved() {
         assert_eq!(
-            normalize_cargo_subcommand_args(os_args(&["cargo-rustuse", "report", "."])),
-            os_args(&["cargo-rustuse", "report", "."])
+            normalize_cargo_subcommand_args(os_args(&["cargo-rustuse", "dev", "report", "."])),
+            os_args(&["cargo-rustuse", "dev", "report", "."])
         );
     }
 
     #[test]
     fn cargo_subcommand_name_is_stripped() {
         assert_eq!(
-            normalize_cargo_subcommand_args(os_args(&["cargo-rustuse", "rustuse", "report", ".",])),
-            os_args(&["cargo-rustuse", "report", "."])
+            normalize_cargo_subcommand_args(os_args(&[
+                "cargo-rustuse",
+                "rustuse",
+                "dev",
+                "report",
+                ".",
+            ])),
+            os_args(&["cargo-rustuse", "dev", "report", "."])
         );
     }
 
