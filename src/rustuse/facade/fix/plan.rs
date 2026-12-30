@@ -1,405 +1,248 @@
-//! Builds a repair plan for one RustUse facade repository.
-//!
-//! Planning is read-only. This module selects repairs from canonical
-//! diagnostics, renders manifest and managed-file changes, and records only
-//! files whose contents would change.
+//! Select exact operations from the inspected snapshot, then plan providers
+//! (workspace settings) before consumers (inherited package fields).
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path, PathBuf};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, ensure};
 
-use super::manifest::{self, FacadeManifestRepairs};
+use super::manifest::{self, Inputs};
 use super::model::{
     FacadeFixGroup, FacadeFixOptions, FacadeFixPlan, FacadeFixSourceIssue, FacadeFixTarget,
-    PlannedFileChange,
+    PlannedFileChange, SkippedRepair,
 };
+use crate::rustuse::facade::codes::FacadeIssueCode;
 use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
 use crate::rustuse::facade::issue::{FacadeRepairDescriptor, ManifestMutation};
 use crate::rustuse::facade::manifest::ManifestKind;
-use crate::rustuse::template::{
-    TemplateFile, TemplateKind, TemplateScope, facade_template, normalized_contents,
-};
+use crate::rustuse::template::{TemplateKind, TemplateScope, facade_template, normalized_contents};
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct FacadeFixSelection {
-    manifest_repairs: FacadeManifestRepairs,
-    child_manifest_paths: BTreeSet<PathBuf>,
-    managed_files: BTreeMap<PathBuf, Option<String>>,
-    source_issues: Vec<FacadeFixSourceIssue>,
-}
-
-impl FacadeFixSelection {
-    fn from_diagnostics(
-        diagnostics: &FacadeDiagnostics,
-        targets: &[FacadeFixTarget],
-    ) -> Result<Self> {
-        let mut selection = Self::default();
-
-        for issue in &diagnostics.issues {
-            let Some(repair) = &issue.repair else {
-                continue;
-            };
-
-            if !target_matches(targets, issue.code, repair) {
-                continue;
-            }
-
-            selection.source_issues.push(FacadeFixSourceIssue {
-                code: issue.code,
-                path: issue.path.clone(),
-            });
-
-            match repair {
-                FacadeRepairDescriptor::Manifest { path, mutation } => {
-                    if path == Path::new("Cargo.toml") {
-                        selection.include_root_mutation(*mutation);
-                    } else if *mutation == ManifestMutation::PackageMetadata {
-                        selection.child_manifest_paths.insert(path.clone());
-                    } else {
-                        bail!(
-                            "manifest mutation {mutation:?} cannot target child manifest `{}`",
-                            path.display()
-                        );
-                    }
-                },
-                FacadeRepairDescriptor::ManagedFile { path, original } => {
-                    selection
-                        .managed_files
-                        .insert(path.clone(), original.clone());
-                },
-            }
-        }
-
-        Ok(selection)
-    }
-
-    fn include_root_mutation(&mut self, mutation: ManifestMutation) {
-        match mutation {
-            ManifestMutation::FacadeWiring => {
-                self.manifest_repairs.facade_wiring = true;
-            },
-            ManifestMutation::WorkspaceShape => {
-                self.manifest_repairs.workspace_shape = true;
-            },
-            ManifestMutation::WorkspaceDependencies => {
-                self.manifest_repairs.workspace_dependencies = true;
-            },
-            ManifestMutation::PackageMetadata => {
-                self.manifest_repairs.package_metadata = true;
-            },
-        }
+fn group(edit: &ManifestMutation) -> FacadeFixGroup {
+    use ManifestMutation::*;
+    match edit {
+        Workspace | Members | DefaultMembers | Resolver | WorkspacePackage | WorkspaceField(_)
+        | UnsafeCode | Clippy => FacadeFixGroup::WorkspaceShape,
+        WorkspaceDependencies
+        | AddDependency(_)
+        | DependencyShape(_)
+        | DependencyPath(_)
+        | DependencyVersion(_) => FacadeFixGroup::WorkspaceDependencies,
+        FacadeDependencies
+        | AddFacadeDependency(_)
+        | InheritDependency(_)
+        | Optional(_)
+        | Features
+        | DefaultFeatures
+        | ChildFeature(_)
+        | FullFeature
+        | FullMember(_) => FacadeFixGroup::FacadeWiring,
+        InheritField(_) | Publish | Homepage | Documentation | Readme | DocsRs | Lints => {
+            FacadeFixGroup::PackageMetadata
+        },
     }
 }
 
-fn target_matches(
-    targets: &[FacadeFixTarget],
-    issue_code: crate::rustuse::facade::codes::FacadeIssueCode,
-    repair: &FacadeRepairDescriptor,
-) -> bool {
-    targets.is_empty()
-        || targets.iter().any(|target| match target {
-            FacadeFixTarget::Issue(code) => *code == issue_code,
-            FacadeFixTarget::Group(group) => group_matches_repair(*group, repair),
-        })
-}
+type ManifestEdits<'a> = BTreeMap<&'a Path, BTreeMap<ManifestMutation, FacadeIssueCode>>;
 
-const fn group_matches_repair(group: FacadeFixGroup, repair: &FacadeRepairDescriptor) -> bool {
-    matches!(
-        (group, repair),
-        (
-            FacadeFixGroup::FacadeWiring,
-            FacadeRepairDescriptor::Manifest {
-                mutation: ManifestMutation::FacadeWiring,
-                ..
-            }
-        ) | (
-            FacadeFixGroup::WorkspaceShape,
-            FacadeRepairDescriptor::Manifest {
-                mutation: ManifestMutation::WorkspaceShape,
-                ..
-            }
-        ) | (
-            FacadeFixGroup::WorkspaceDependencies,
-            FacadeRepairDescriptor::Manifest {
-                mutation: ManifestMutation::WorkspaceDependencies,
-                ..
-            }
-        ) | (
-            FacadeFixGroup::PackageMetadata,
-            FacadeRepairDescriptor::Manifest {
-                mutation: ManifestMutation::PackageMetadata,
-                ..
-            }
-        ) | (
-            FacadeFixGroup::ManagedFiles,
-            FacadeRepairDescriptor::ManagedFile { .. }
-        )
-    )
-}
-
-fn child_crates(diagnostics: &FacadeDiagnostics) -> Result<Vec<manifest::CrateInfo>> {
-    let mut child_crates = diagnostics
-        .manifest
-        .manifests
-        .iter()
-        .filter(|report| report.kind == ManifestKind::ChildPackage)
-        .map(|report| {
-            let dir_name = report
-                .path
-                .parent()
-                .and_then(Path::file_name)
-                .and_then(|name| name.to_str())
-                .with_context(|| {
-                    format!(
-                        "child manifest `{}` does not have a valid UTF-8 directory name",
-                        report.path.display()
-                    )
-                })?
-                .to_owned();
-
-            Ok(manifest::CrateInfo {
-                package_name: report
-                    .package_name
-                    .clone()
-                    .unwrap_or_else(|| dir_name.clone()),
-                version: report.package_version.clone(),
-                manifest_path: diagnostics.facade.root.join(&report.path),
-                dir_name,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-
-    child_crates.sort_by(|left, right| {
-        left.package_name
-            .cmp(&right.package_name)
-            .then_with(|| left.dir_name.cmp(&right.dir_name))
-    });
-
-    Ok(child_crates)
-}
-
-fn is_wiring_child(child: &manifest::CrateInfo, facade_name: &str) -> bool {
-    child.dir_name != facade_name && child.package_name != facade_name
-}
-
-fn manifest_original<'a>(diagnostics: &'a FacadeDiagnostics, path: &Path) -> Result<&'a str> {
-    diagnostics
-        .manifest
-        .manifests
-        .iter()
-        .find(|report| report.path == path)
-        .and_then(|report| report.original.as_deref())
-        .with_context(|| format!("missing captured contents for `{}`", path.display()))
-}
-
-fn child_by_path<'a>(
-    root: &Path,
-    child_crates: &'a [manifest::CrateInfo],
-    path: &Path,
-) -> Result<&'a manifest::CrateInfo> {
-    child_crates
-        .iter()
-        .find(|child| child.manifest_path.strip_prefix(root).ok() == Some(path))
-        .with_context(|| format!("missing captured child facts for `{}`", path.display()))
-}
-
-/// Builds a read-only repair plan from one canonical facade analysis.
 pub(crate) fn build_plan(
     diagnostics: &FacadeDiagnostics,
     options: &FacadeFixOptions,
 ) -> Result<FacadeFixPlan> {
-    let root = diagnostics.facade.root.clone();
-    let facade_name = diagnostics.facade.name.clone();
-    let selection = FacadeFixSelection::from_diagnostics(diagnostics, &options.targets)?;
-    let all_child_crates = child_crates(diagnostics)?;
-    let wiring_child_crates = all_child_crates
-        .iter()
-        .filter(|child| is_wiring_child(child, &facade_name))
-        .cloned()
-        .collect::<Vec<_>>();
-
     let mut plan = FacadeFixPlan {
-        root: root.clone(),
+        root: diagnostics.facade.root.clone(),
         files_inspected: 0,
         files_unchanged: 0,
-        source_issues: selection.source_issues,
+        source_issues: Vec::new(),
+        skipped: Vec::new(),
         changes: Vec::new(),
     };
+    let targets = &options.targets;
+    let selects = |group| targets.is_empty() || targets.contains(&FacadeFixTarget::Group(group));
+    let mut manifests = ManifestEdits::new();
 
-    if !selection.manifest_repairs.is_empty() {
-        let manifest_path = Path::new("Cargo.toml");
-        let original = manifest_original(diagnostics, manifest_path)?;
-
-        plan_facade_manifest(
-            &mut plan,
-            &root,
-            &facade_name,
-            &wiring_child_crates,
-            selection.manifest_repairs,
-            original,
-        )?;
+    for issue in &diagnostics.issues {
+        let explicit = targets.contains(&FacadeFixTarget::Issue(issue.code));
+        let Some(repair) = &issue.repair else {
+            if explicit {
+                plan.skipped.push(SkippedRepair {
+                    path: issue.path.clone().unwrap_or_default(),
+                    code: issue.code.as_str(),
+                    reason: "manual review required".into(),
+                });
+            }
+            continue;
+        };
+        match repair {
+            FacadeRepairDescriptor::Manifest { path, mutation } => {
+                if !explicit && !selects(group(mutation)) {
+                    continue;
+                }
+                ensure!(
+                    path == Path::new("Cargo.toml")
+                        || group(mutation) == FacadeFixGroup::PackageMetadata,
+                    "unexpected workspace edit for child `{}`",
+                    path.display()
+                );
+                // Two diagnostics can identify the same absent field.
+                manifests
+                    .entry(path)
+                    .or_default()
+                    .insert(mutation.clone(), issue.code);
+            },
+            FacadeRepairDescriptor::ManagedFile { path, original } => {
+                let replace = original.is_some() && targets.iter().any(|target| {
+                    matches!(target, FacadeFixTarget::ReplaceManaged(file) if Path::new(file.0) == path)
+                });
+                if !replace && !explicit && !selects(FacadeFixGroup::ManagedFiles) {
+                    continue;
+                }
+                plan.files_inspected += 1;
+                if original.is_some() && !replace {
+                    plan.files_unchanged += 1;
+                    plan.skipped.push(SkippedRepair {
+                        path: path.clone(),
+                        code: issue.code.as_str(),
+                        reason: format!(
+                            "existing file preserved. To replace it, select --replace-managed {}",
+                            path.display()
+                        ),
+                    });
+                } else {
+                    plan.changes
+                        .push(managed_change(path, original.as_deref())?);
+                }
+            },
+        }
+        plan.source_issues.push(FacadeFixSourceIssue {
+            code: issue.code,
+            path: issue.path.clone(),
+        });
     }
 
-    for manifest_path in selection.child_manifest_paths {
-        let child = child_by_path(&root, &all_child_crates, &manifest_path)?;
-        let original = manifest_original(diagnostics, &manifest_path)?;
-
-        plan_child_manifest(&mut plan, &root, &facade_name, child, original)?;
+    if !manifests.is_empty() {
+        plan_manifests(&mut plan, diagnostics, manifests, selects)?;
     }
-
-    for (managed_file_path, original) in selection.managed_files {
-        let template =
-            facade_template(&managed_file_path, TemplateScope::Repair).with_context(|| {
-                format!(
-                    "no repair template is registered for `{}`",
-                    managed_file_path.display()
-                )
-            })?;
-
-        plan_managed_file(&mut plan, template, original)?;
-    }
-
-    plan.changes
-        .sort_by(|left, right| left.path.cmp(&right.path));
-
+    plan.changes.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(plan)
 }
 
-fn plan_facade_manifest(
+fn plan_manifests(
     plan: &mut FacadeFixPlan,
-    root: &Path,
-    facade_name: &str,
-    child_crates: &[manifest::CrateInfo],
-    repairs: FacadeManifestRepairs,
-    original: &str,
+    diagnostics: &FacadeDiagnostics,
+    mut manifests: ManifestEdits<'_>,
+    selects: impl Fn(FacadeFixGroup) -> bool,
 ) -> Result<()> {
-    let manifest_path = root.join("Cargo.toml");
-
-    plan.files_inspected += 1;
-
-    let rendered = manifest::repair_facade_manifest(
-        &manifest_path,
-        original,
-        facade_name,
-        child_crates,
-        repairs,
-    )?;
-
-    record_file_result(plan, root, &manifest_path, original, rendered)
-}
-
-fn plan_child_manifest(
-    plan: &mut FacadeFixPlan,
-    root: &Path,
-    facade_name: &str,
-    child: &manifest::CrateInfo,
-    original: &str,
-) -> Result<()> {
-    let manifest_path = &child.manifest_path;
-
-    plan.files_inspected += 1;
-
-    let rendered = manifest::repair_child_manifest(manifest_path, original, facade_name, child)?;
-
-    record_file_result(plan, root, manifest_path, original, rendered)
-}
-
-fn plan_managed_file(
-    plan: &mut FacadeFixPlan,
-    template: &TemplateFile,
-    original: Option<String>,
-) -> Result<()> {
-    if template.kind != TemplateKind::Static {
-        bail!(
-            "repair template `{}` is not a static managed file",
-            template.destination
-        );
-    }
-
-    let destination_path = Path::new(template.destination);
-    validate_template_destination(destination_path)?;
-
-    // Use the snapshot which selected this issue. Re-reading here could turn
-    // a missing-file repair into an overwrite of a newly created user file.
-    plan.files_inspected += 1;
-    plan.changes.push(PlannedFileChange {
-        path: destination_path.to_path_buf(),
-        contents: normalized_contents(template.source),
-        created: original.is_none(),
-        original_contents: original,
-    });
-
-    Ok(())
-}
-
-fn record_file_result(
-    plan: &mut FacadeFixPlan,
-    root: &Path,
-    path: &Path,
-    original: &str,
-    rendered: String,
-) -> Result<()> {
-    let rendered = ensure_trailing_newline(rendered);
-
-    if rendered == original {
-        plan.files_unchanged += 1;
-        return Ok(());
-    }
-
-    plan.changes.push(PlannedFileChange {
-        path: relative_path(root, path)?,
-        contents: rendered,
-        original_contents: Some(original.to_owned()),
-        created: false,
-    });
-
-    Ok(())
-}
-
-fn ensure_trailing_newline(mut contents: String) -> String {
-    while contents.ends_with("\n\n") {
-        contents.pop();
-    }
-
-    if !contents.ends_with('\n') {
-        contents.push('\n');
-    }
-
-    contents
-}
-
-fn relative_path(root: &Path, path: &Path) -> Result<PathBuf> {
-    path.strip_prefix(root)
-        .map(Path::to_path_buf)
-        .with_context(|| {
+    let reports = &diagnostics.manifest.manifests;
+    let root = reports
+        .iter()
+        .find(|report| report.path == Path::new("Cargo.toml"))
+        .context("missing root manifest snapshot")?;
+    let mut workspace = None;
+    for report in std::iter::once(root).chain(
+        reports
+            .iter()
+            .filter(|r| r.kind == ManifestKind::ChildPackage),
+    ) {
+        let is_root = report.path == root.path;
+        let edits = manifests.remove(report.path.as_path());
+        if !is_root && edits.is_none() {
+            continue;
+        }
+        let original = report.original.as_deref().with_context(|| {
+            format!("missing captured contents for `{}`", report.path.display())
+        })?;
+        let mut document = manifest::parse(original).with_context(|| {
             format!(
-                "planned path `{}` is outside facade root `{}`",
-                path.display(),
-                root.display()
+                "cannot edit `{}` without reformatting it",
+                report.path.display()
             )
-        })
+        })?;
+        if let Some(edits) = edits {
+            let add_members = (edits.contains_key(&ManifestMutation::Members)
+                || edits.contains_key(&ManifestMutation::Workspace))
+                && can_add_members(diagnostics)?;
+            let inputs = Inputs {
+                add_members,
+                include_shape: selects(FacadeFixGroup::WorkspaceShape),
+                facade: &diagnostics.facade.name,
+                report,
+                reports,
+                workspace: workspace.as_ref(),
+                has_readme: plan
+                    .root
+                    .join(&report.path)
+                    .with_file_name("README.md")
+                    .is_file(),
+                include_dependencies: selects(FacadeFixGroup::WorkspaceDependencies),
+            };
+            for (edit, code) in edits {
+                // A skipped operation must leave no partial keys behind.
+                let mut candidate = document.clone();
+                if let Err(reason) = inputs.apply(&mut candidate, &edit) {
+                    plan.skipped.push(SkippedRepair {
+                        code: code.as_str(),
+                        path: report.path.clone(),
+                        reason: reason.to_string(),
+                    });
+                } else {
+                    document = candidate;
+                }
+            }
+            let contents = manifest::render(&document, original)?;
+            plan.files_inspected += 1;
+            if contents == original {
+                plan.files_unchanged += 1;
+            } else {
+                plan.changes.push(PlannedFileChange {
+                    path: report.path.clone(),
+                    contents,
+                    original_contents: Some(original.to_owned()),
+                    created: false,
+                });
+            }
+        }
+        if is_root {
+            workspace = Some(document);
+        }
+    }
+    ensure!(
+        manifests.is_empty(),
+        "repair target missing from manifest inspection"
+    );
+    Ok(())
 }
 
-fn validate_template_destination(path: &Path) -> Result<()> {
-    if path.is_absolute() {
-        bail!(
-            "managed template destination `{}` must be relative",
-            path.display()
-        );
+// Cargo rejects a workspace glob with no matches or a matched directory that
+// lacks a manifest. Do not turn a valid package into an unusable workspace.
+fn can_add_members(diagnostics: &FacadeDiagnostics) -> Result<bool> {
+    let facade = &diagnostics.facade;
+    if !facade.has_child_crates() {
+        return Ok(false);
     }
-
-    if path.components().any(|component| {
-        matches!(
-            component,
-            Component::ParentDir | Component::RootDir | Component::Prefix(_)
-        )
-    }) {
-        bail!(
-            "managed template destination `{}` escapes the facade root",
-            path.display()
-        );
+    for entry in std::fs::read_dir(&facade.crates_dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() && !entry.path().join("Cargo.toml").is_file() {
+            return Ok(false);
+        }
     }
+    Ok(true)
+}
 
-    Ok(())
+fn managed_change(path: &Path, original: Option<&str>) -> Result<PlannedFileChange> {
+    let template = facade_template(path, TemplateScope::Repair)
+        .with_context(|| format!("unknown managed file `{}`", path.display()))?;
+    ensure!(
+        template.kind == TemplateKind::Static,
+        "expected a static repair template"
+    );
+    let mut contents = normalized_contents(template.source);
+    if original.is_some_and(|s| s.contains("\r\n")) {
+        contents = contents.replace('\n', "\r\n");
+    }
+    Ok(PlannedFileChange {
+        path: PathBuf::from(template.destination),
+        contents,
+        original_contents: original.map(str::to_owned),
+        created: original.is_none(),
+    })
 }

@@ -10,7 +10,9 @@ use dialoguer::{MultiSelect, theme::ColorfulTheme};
 use crate::{
     output::Output,
     rustuse::facade::codes::FacadeIssueCode,
-    rustuse::facade::fix::{self, FacadeFixGroup, FacadeFixOptions, FacadeFixTarget, FixMode},
+    rustuse::facade::fix::{
+        self, FacadeFixGroup, FacadeFixOptions, FacadeFixTarget, FixMode, ManagedFileName,
+    },
 };
 
 const FIX_CHOICES: &[FixChoice] = &[
@@ -56,14 +58,14 @@ pub struct DevFixArgs {
     #[arg(default_value = ".")]
     pub path: PathBuf,
 
-    /// Repair every supported rule.
-    #[arg(long, conflicts_with_all = ["codes", "groups"])]
+    /// Select all supported repairs. Preserve existing managed files.
+    #[arg(long, conflicts_with_all = ["codes", "groups", "replace_managed"])]
     pub all: bool,
 
     /// Restrict repairs to a stable issue code.
     ///
-    /// May be supplied multiple times. When neither `--code` nor `--all`
-    /// is supplied, an interactive repair-group selector is shown.
+    /// May be supplied multiple times. When no selectors are supplied, an
+    /// interactive repair-group selector is shown.
     #[arg(
         long = "code",
         value_name = "CODE",
@@ -78,6 +80,11 @@ pub struct DevFixArgs {
         action = ArgAction::Append
     )]
     pub groups: Vec<FacadeFixGroup>,
+
+    /// Select an existing managed file for complete replacement by its template.
+    /// Use its exact repository-relative name. Repeat for more files. Preview unless --write is set.
+    #[arg(long, value_name = "FILE", action = ArgAction::Append)]
+    pub(crate) replace_managed: Vec<ManagedFileName>,
 
     /// Write the planned repairs.
     ///
@@ -94,6 +101,7 @@ impl DevFixArgs {
             all: false,
             codes: Vec::new(),
             groups: Vec::new(),
+            replace_managed: Vec::new(),
             write: false,
         }
     }
@@ -133,13 +141,19 @@ fn resolve_targets(args: &DevFixArgs) -> Result<Vec<FacadeFixTarget>> {
         return Ok(Vec::new());
     }
 
-    if !args.codes.is_empty() || !args.groups.is_empty() {
+    if !args.codes.is_empty() || !args.groups.is_empty() || !args.replace_managed.is_empty() {
         let targets = args
             .codes
             .iter()
             .copied()
             .map(FacadeFixTarget::Issue)
             .chain(args.groups.iter().copied().map(FacadeFixTarget::Group))
+            .chain(
+                args.replace_managed
+                    .iter()
+                    .copied()
+                    .map(FacadeFixTarget::ReplaceManaged),
+            )
             .collect::<Vec<_>>();
 
         return Ok(deduplicate_targets(&targets));
@@ -163,8 +177,8 @@ fn deduplicate_targets(targets: &[FacadeFixTarget]) -> Vec<FacadeFixTarget> {
 pub(crate) fn select_targets_interactively() -> Result<Vec<FacadeFixTarget>> {
     if !std::io::stdin().is_terminal() {
         bail!(
-            "`rustuse dev fix` requires an interactive terminal when no \
-             rules are specified; use `--all` or one or more `--code` flags"
+            "`rustuse dev fix` requires an interactive terminal when no selectors are supplied. \
+             Use `--all`, `--code`, `--group`, or `--replace-managed`"
         );
     }
 

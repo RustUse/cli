@@ -148,67 +148,43 @@ impl ManifestIssue {
             repair: manifest_issue_mutation(code),
         }
     }
+
+    fn with_repair(mut self, mutation: ManifestMutation) -> Self {
+        self.repair = Some(mutation);
+        self
+    }
 }
 
+// Only unambiguous, fixed-key edits belong here. Validators attach dynamic
+// keys directly. Findings without a safe repair remain visible for review.
 const fn manifest_issue_mutation(code: FacadeIssueCode) -> Option<ManifestMutation> {
-    let mutation = match code {
-        FacadeIssueCode::MissingFacadeDependencies
-        | FacadeIssueCode::MissingFacadeChildDependency
-        | FacadeIssueCode::InvalidFacadeChildDependency
-        | FacadeIssueCode::MissingFacadeChildDependencyOptional
-        | FacadeIssueCode::MissingFacadeFeatures
-        | FacadeIssueCode::InvalidFacadeDefaultFeatures
-        | FacadeIssueCode::MissingFacadeDefaultFeatures
-        | FacadeIssueCode::MissingFacadeFullFeature
-        | FacadeIssueCode::MissingFullFeatureMember
-        | FacadeIssueCode::MissingFacadeChildFeature
-        | FacadeIssueCode::InvalidFacadeChildFeature => ManifestMutation::FacadeWiring,
-
-        FacadeIssueCode::MissingStandardWorkspaceMember
-        | FacadeIssueCode::NonStandardWorkspaceMembers
-        | FacadeIssueCode::MissingWorkspace
-        | FacadeIssueCode::MissingWorkspaceMembers
-        | FacadeIssueCode::InvalidWorkspaceMembers
-        | FacadeIssueCode::MissingWorkspaceDefaultMembers
-        | FacadeIssueCode::InvalidWorkspaceDefaultMembers
-        | FacadeIssueCode::MissingWorkspaceResolver
-        | FacadeIssueCode::InvalidWorkspaceResolver
-        | FacadeIssueCode::MissingWorkspacePackage
-        | FacadeIssueCode::MissingWorkspacePackageField
-        | FacadeIssueCode::InvalidWorkspaceRepository
-        | FacadeIssueCode::MissingWorkspaceCategories
-        | FacadeIssueCode::MissingWorkspaceUnsafeCodePolicy
-        | FacadeIssueCode::InvalidWorkspaceUnsafeCodePolicy
-        | FacadeIssueCode::MissingWorkspaceClippyLints => ManifestMutation::WorkspaceShape,
-
-        FacadeIssueCode::MissingWorkspaceDependencies
-        | FacadeIssueCode::MissingWorkspaceDependency
-        | FacadeIssueCode::InvalidWorkspaceDependencyShape
-        | FacadeIssueCode::InvalidWorkspaceDependencyPath
-        | FacadeIssueCode::MissingWorkspaceDependencyPath
-        | FacadeIssueCode::MissingWorkspaceDependencyVersion => {
-            ManifestMutation::WorkspaceDependencies
+    use FacadeIssueCode as Code;
+    use ManifestMutation as Edit;
+    Some(match code {
+        Code::MissingWorkspace => Edit::Workspace,
+        Code::MissingStandardWorkspaceMember | Code::MissingWorkspaceMembers => Edit::Members,
+        Code::MissingWorkspaceDefaultMembers => Edit::DefaultMembers,
+        Code::MissingWorkspaceResolver | Code::InvalidWorkspaceResolver => Edit::Resolver,
+        Code::MissingWorkspacePackage => Edit::WorkspacePackage,
+        Code::InvalidWorkspaceRepository => Edit::WorkspaceField("repository"),
+        Code::MissingWorkspaceUnsafeCodePolicy | Code::InvalidWorkspaceUnsafeCodePolicy => {
+            Edit::UnsafeCode
         },
-
-        FacadeIssueCode::MissingPackageField
-        | FacadeIssueCode::InvalidPackagePublish
-        | FacadeIssueCode::MissingPackagePublish
-        | FacadeIssueCode::MissingPackageCategories
-        | FacadeIssueCode::MissingInheritedCategories
-        | FacadeIssueCode::MissingPackageInheritedField
-        | FacadeIssueCode::PackageFieldNotInherited
-        | FacadeIssueCode::InvalidPackageHomepage
-        | FacadeIssueCode::InvalidPackageDocumentation
-        | FacadeIssueCode::MissingPackageReadmeFile
-        | FacadeIssueCode::MissingDocsRsAllFeatures
-        | FacadeIssueCode::InvalidDocsRsAllFeatures
-        | FacadeIssueCode::MissingLintsWorkspace
-        | FacadeIssueCode::InvalidLintsWorkspace => ManifestMutation::PackageMetadata,
-
+        Code::MissingWorkspaceClippyLints => Edit::Clippy,
+        Code::MissingWorkspaceDependencies => Edit::WorkspaceDependencies,
+        Code::MissingFacadeDependencies => Edit::FacadeDependencies,
+        Code::MissingFacadeFeatures => Edit::Features,
+        Code::MissingFacadeDefaultFeatures => Edit::DefaultFeatures,
+        Code::MissingFacadeFullFeature => Edit::FullFeature,
+        Code::MissingPackagePublish => Edit::Publish,
+        Code::MissingPackageCategories => Edit::InheritField("categories"),
+        Code::InvalidPackageHomepage => Edit::Homepage,
+        Code::InvalidPackageDocumentation => Edit::Documentation,
+        Code::MissingPackageReadmeFile => Edit::Readme,
+        Code::MissingDocsRsAllFeatures | Code::InvalidDocsRsAllFeatures => Edit::DocsRs,
+        Code::MissingLintsWorkspace | Code::InvalidLintsWorkspace => Edit::Lints,
         _ => return None,
-    };
-
-    Some(mutation)
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -375,10 +351,16 @@ fn analyze_workspace_table(
 
     match workspace.get("members") {
         Some(value) if value.as_array().is_some() => {},
-        Some(_) => report.issues.push(ManifestIssue::warning(
-            FacadeIssueCode::InvalidWorkspaceMembers,
-            "expected [workspace].members to be an array",
-        )),
+        Some(value) => {
+            let mut issue = ManifestIssue::warning(
+                FacadeIssueCode::InvalidWorkspaceMembers,
+                "expected [workspace].members to be an array",
+            );
+            if value.as_str() == Some("crates/*") {
+                issue = issue.with_repair(ManifestMutation::Members);
+            }
+            report.issues.push(issue);
+        },
         None => report.issues.push(ManifestIssue::warning(
             FacadeIssueCode::MissingWorkspaceMembers,
             "missing [workspace].members",
@@ -410,10 +392,14 @@ fn analyze_workspace_table(
 
     for field in REQUIRED_WORKSPACE_PACKAGE_FIELDS {
         if !workspace_package.contains_key(*field) {
-            report.issues.push(ManifestIssue::warning(
+            let mut issue = ManifestIssue::warning(
                 FacadeIssueCode::MissingWorkspacePackageField,
                 format!("missing [workspace.package].{field}"),
-            ));
+            );
+            if *field != "categories" {
+                issue = issue.with_repair(ManifestMutation::WorkspaceField(field));
+            }
+            report.issues.push(issue);
         }
     }
 
@@ -465,10 +451,14 @@ fn analyze_package_table(
 
     for field in REQUIRED_PACKAGE_FIELDS {
         if !package.contains_key(*field) {
-            report.issues.push(ManifestIssue::warning(
+            let mut issue = ManifestIssue::warning(
                 missing_package_field_code(field),
                 format!("missing [package].{field}"),
-            ));
+            );
+            if EXPECTED_WORKSPACE_INHERITED_PACKAGE_FIELDS.contains(field) {
+                issue = issue.with_repair(ManifestMutation::InheritField(field));
+            }
+            report.issues.push(issue);
         }
     }
 
@@ -758,10 +748,13 @@ fn check_workspace_inherited_package_field(
     report: &mut ManifestFileReport,
 ) {
     let Some(value) = package.get(field) else {
-        report.issues.push(ManifestIssue::warning(
-            FacadeIssueCode::MissingPackageInheritedField,
-            format!("missing [package].{field}.workspace = true"),
-        ));
+        report.issues.push(
+            ManifestIssue::warning(
+                FacadeIssueCode::MissingPackageInheritedField,
+                format!("missing [package].{field}.workspace = true"),
+            )
+            .with_repair(ManifestMutation::InheritField(field)),
+        );
         return;
     };
 
@@ -769,10 +762,13 @@ fn check_workspace_inherited_package_field(
         return;
     }
 
-    report.issues.push(ManifestIssue::warning(
-        FacadeIssueCode::PackageFieldNotInherited,
-        format!("expected [package].{field}.workspace = true"),
-    ));
+    report.issues.push(
+        ManifestIssue::warning(
+            FacadeIssueCode::PackageFieldNotInherited,
+            format!("expected [package].{field}.workspace = true"),
+        )
+        .with_repair(ManifestMutation::InheritField(field)),
+    );
 }
 
 fn collect_category_strings(
@@ -885,10 +881,16 @@ fn validate_workspace_default_members(workspace: &toml::Table, report: &mut Mani
     });
 
     if !is_expected {
-        report.issues.push(ManifestIssue::warning(
+        let mut issue = ManifestIssue::warning(
             FacadeIssueCode::InvalidWorkspaceDefaultMembers,
             "expected [workspace].default-members to be exactly [\".\"]",
-        ));
+        );
+        if default_members.as_str() == Some(".")
+            || default_members.as_array().is_some_and(Vec::is_empty)
+        {
+            issue = issue.with_repair(ManifestMutation::DefaultMembers);
+        }
+        report.issues.push(issue);
     }
 }
 
@@ -928,23 +930,29 @@ fn validate_workspace_dependencies(
         return;
     };
 
-    validate_all_workspace_dependency_versions(dependencies, report);
+    validate_all_workspace_dependency_versions(dependencies, crate_infos, report);
     validate_crate_workspace_dependencies(dependencies, crate_infos, report);
     validate_orphan_workspace_dependency_paths(dependencies, crate_infos, report);
 }
 
 fn validate_all_workspace_dependency_versions(
     dependencies: &toml::Table,
+    crate_infos: &BTreeMap<String, CrateManifestInfo>,
     report: &mut ManifestFileReport,
 ) {
     for (dependency_name, dependency) in dependencies {
         let Some(dependency_table) = dependency.as_table() else {
-            report.issues.push(ManifestIssue::warning(
+            let mut issue = ManifestIssue::warning(
                 FacadeIssueCode::InvalidWorkspaceDependencyShape,
                 format!(
                     "expected [workspace.dependencies].{dependency_name} to be an inline table with version"
                 ),
-            ));
+            );
+            if crate_infos.contains_key(dependency_name) && dependency.is_str() {
+                issue =
+                    issue.with_repair(ManifestMutation::DependencyShape(dependency_name.clone()));
+            }
+            report.issues.push(issue);
             continue;
         };
 
@@ -956,10 +964,16 @@ fn validate_all_workspace_dependency_versions(
                     "expected [workspace.dependencies].{dependency_name}.version to be a non-empty string"
                 ),
             )),
-            None => report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::MissingWorkspaceDependencyVersion,
-                format!("missing [workspace.dependencies].{dependency_name}.version"),
-            )),
+            None => {
+                let mut issue = ManifestIssue::warning(
+                    FacadeIssueCode::MissingWorkspaceDependencyVersion,
+                    format!("missing [workspace.dependencies].{dependency_name}.version"),
+                );
+                if crate_infos.contains_key(dependency_name) {
+                    issue = issue.with_repair(ManifestMutation::DependencyVersion(dependency_name.clone()));
+                }
+                report.issues.push(issue);
+            },
         }
     }
 }
@@ -973,20 +987,18 @@ fn validate_crate_workspace_dependencies(
         let dependency_name = crate_info.dependency_name();
 
         let Some(dependency) = dependencies.get(dependency_name) else {
-            report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::MissingWorkspaceDependency,
-                format!("missing [workspace.dependencies].{dependency_name}"),
-            ));
+            report.issues.push(
+                ManifestIssue::warning(
+                    FacadeIssueCode::MissingWorkspaceDependency,
+                    format!("missing [workspace.dependencies].{dependency_name}"),
+                )
+                .with_repair(ManifestMutation::AddDependency(dependency_name.to_owned())),
+            );
             continue;
         };
 
         let Some(dependency_table) = dependency.as_table() else {
-            report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::InvalidWorkspaceDependencyShape,
-                format!(
-                    "expected [workspace.dependencies].{dependency_name} to be an inline table"
-                ),
-            ));
+            // Already reported by validate_all_workspace_dependency_versions.
             continue;
         };
 
@@ -999,11 +1011,11 @@ fn validate_crate_workspace_dependencies(
                 format!(
                     "expected [workspace.dependencies].{dependency_name}.path = `{expected_path}`, found `{actual_path}`"
                 ),
-            )),
+            ).with_repair(ManifestMutation::DependencyPath(dependency_name.to_owned()))),
             None => report.issues.push(ManifestIssue::warning(
                 FacadeIssueCode::MissingWorkspaceDependencyPath,
                 format!("missing [workspace.dependencies].{dependency_name}.path"),
-            )),
+            ).with_repair(ManifestMutation::DependencyPath(dependency_name.to_owned()))),
         }
 
         let actual_version = dependency_table
@@ -1114,10 +1126,13 @@ fn validate_facade_child_dependencies(
 
     for child_crate in child_crate_names {
         let Some(dependency) = dependencies.get(child_crate) else {
-            report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::MissingFacadeChildDependency,
-                format!("missing [dependencies].{child_crate}"),
-            ));
+            report.issues.push(
+                ManifestIssue::warning(
+                    FacadeIssueCode::MissingFacadeChildDependency,
+                    format!("missing [dependencies].{child_crate}"),
+                )
+                .with_repair(ManifestMutation::AddFacadeDependency(child_crate.clone())),
+            );
             continue;
         };
 
@@ -1130,10 +1145,13 @@ fn validate_facade_child_dependencies(
         };
 
         if !is_workspace_true(dependency) {
-            report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::InvalidFacadeChildDependency,
-                format!("expected [dependencies].{child_crate}.workspace = true"),
-            ));
+            report.issues.push(
+                ManifestIssue::warning(
+                    FacadeIssueCode::InvalidFacadeChildDependency,
+                    format!("expected [dependencies].{child_crate}.workspace = true"),
+                )
+                .with_repair(ManifestMutation::InheritDependency(child_crate.clone())),
+            );
         }
 
         match dependency_table
@@ -1141,14 +1159,20 @@ fn validate_facade_child_dependencies(
             .and_then(toml::Value::as_bool)
         {
             Some(true) => {},
-            Some(false) => report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::InvalidFacadeChildDependency,
-                format!("expected [dependencies].{child_crate}.optional = true"),
-            )),
-            None => report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::MissingFacadeChildDependencyOptional,
-                format!("missing [dependencies].{child_crate}.optional = true"),
-            )),
+            Some(false) => report.issues.push(
+                ManifestIssue::warning(
+                    FacadeIssueCode::InvalidFacadeChildDependency,
+                    format!("expected [dependencies].{child_crate}.optional = true"),
+                )
+                .with_repair(ManifestMutation::Optional(child_crate.clone())),
+            ),
+            None => report.issues.push(
+                ManifestIssue::warning(
+                    FacadeIssueCode::MissingFacadeChildDependencyOptional,
+                    format!("missing [dependencies].{child_crate}.optional = true"),
+                )
+                .with_repair(ManifestMutation::Optional(child_crate.clone())),
+            ),
         }
     }
 }
@@ -1197,32 +1221,29 @@ fn validate_facade_features(
     for child_crate in child_crate_names {
         let feature_name = feature_name_for_child_crate(child_crate);
 
-        /* if let Some(full_features) = &full_features {
-            if !full_features.contains(feature_name.as_str()) {
-                report.issues.push(ManifestIssue::warning(
-                    FacadeIssueCode::MissingFullFeatureMember,
-                    format!("expected [features].full to include `{feature_name}`"),
-                ));
-            }
-        } */
-
         if let Some(full_features) = &full_features
             && !full_features.contains(feature_name.as_str())
         {
-            report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::MissingFullFeatureMember,
-                format!("expected [features].full to include `{feature_name}`"),
-            ));
+            report.issues.push(
+                ManifestIssue::warning(
+                    FacadeIssueCode::MissingFullFeatureMember,
+                    format!("expected [features].full to include `{feature_name}`"),
+                )
+                .with_repair(ManifestMutation::FullMember(child_crate.clone())),
+            );
         }
 
         let Some(feature_values) = features
             .get(feature_name.as_str())
             .and_then(toml::Value::as_array)
         else {
-            report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::MissingFacadeChildFeature,
-                format!("missing [features].{feature_name}"),
-            ));
+            report.issues.push(
+                ManifestIssue::warning(
+                    FacadeIssueCode::MissingFacadeChildFeature,
+                    format!("missing [features].{feature_name}"),
+                )
+                .with_repair(ManifestMutation::ChildFeature(child_crate.clone())),
+            );
             continue;
         };
 
@@ -1230,10 +1251,13 @@ fn validate_facade_features(
         let expected_dep = format!("dep:{child_crate}");
 
         if !feature_values.contains(expected_dep.as_str()) {
-            report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::InvalidFacadeChildFeature,
-                format!("expected [features].{feature_name} to include `{expected_dep}`"),
-            ));
+            report.issues.push(
+                ManifestIssue::warning(
+                    FacadeIssueCode::InvalidFacadeChildFeature,
+                    format!("expected [features].{feature_name} to include `{expected_dep}`"),
+                )
+                .with_repair(ManifestMutation::ChildFeature(child_crate.clone())),
+            );
         }
     }
 }
@@ -1467,7 +1491,7 @@ mod tests {
 
             assert_eq!(issues.len(), 1, "unexpected diagnostics for {source:?}");
             assert_eq!(issues[0].code, FacadeIssueCode::MissingLintsWorkspace);
-            assert_eq!(issues[0].repair, Some(ManifestMutation::PackageMetadata));
+            assert_eq!(issues[0].repair, Some(ManifestMutation::Lints));
         }
     }
 
@@ -1482,7 +1506,7 @@ mod tests {
 
             assert_eq!(issues.len(), 1, "unexpected diagnostics for {source:?}");
             assert_eq!(issues[0].code, FacadeIssueCode::InvalidLintsWorkspace);
-            assert_eq!(issues[0].repair, Some(ManifestMutation::PackageMetadata));
+            assert_eq!(issues[0].repair, Some(ManifestMutation::Lints));
         }
     }
 

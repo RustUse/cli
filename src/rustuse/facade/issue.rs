@@ -106,12 +106,39 @@ pub(crate) enum FacadeIssueSurface {
     ManagedFile,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+/// One operation selected by a diagnostic. Workspace providers must be
+/// planned before their consumers. No edit is inferred from diagnostic text.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum ManifestMutation {
-    FacadeWiring,
-    WorkspaceShape,
+    Workspace,
+    Members,
+    DefaultMembers,
+    Resolver,
+    WorkspacePackage,
+    WorkspaceField(&'static str),
+    UnsafeCode,
+    Clippy,
     WorkspaceDependencies,
-    PackageMetadata,
+    AddDependency(String),
+    DependencyShape(String),
+    DependencyPath(String),
+    DependencyVersion(String),
+    FacadeDependencies,
+    AddFacadeDependency(String),
+    InheritDependency(String),
+    Optional(String),
+    Features,
+    DefaultFeatures,
+    ChildFeature(String),
+    FullFeature,
+    FullMember(String),
+    InheritField(&'static str),
+    Publish,
+    Homepage,
+    Documentation,
+    Readme,
+    DocsRs,
+    Lints,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -483,22 +483,36 @@ A fleet report may include:
 
 ### Repair facade drift
 
-Plan repairs without writing changes:
+Both `rustuse dev fix` and `rustuse dev repair` preview changes by default.
+Use `--code` for a specific diagnostic, `--group` for related repairs, or
+`--all` for the full set. Review the preview before adding `--write`.
 
 ```bash
-rustuse dev fix .
+rustuse dev fix . --code missing-docs-rs-all-features
+rustuse dev repair . --group workspace-dependencies
 rustuse dev fix . --all
-```
-
-Apply all selected repairs:
-
-```bash
 rustuse dev fix . --all --write
 ```
 
-Both `rustuse dev fix` and `rustuse dev repair` preview changes by default.
-Only `--write` applies a repair. Preview the selected repairs first. Managed
-files that differ from the templates can be replaced in full.
+Manifest edits preserve comments, key order, line endings, and unrelated
+values. Repairs add missing feature members without clearing custom ones.
+Existing publication restrictions, alternate dependency sources, and
+conflicting local metadata may need manual review. If the TOML layout
+cannot be preserved, planning stops before any writes.
+
+Broad repairs can create missing managed files. They leave existing files
+intact, even with `--code invalid-managed-file`. To replace a file in full
+with its template, specify its exact registered name. Repeat
+`--replace-managed` for multiple names. This selector conflicts with `--all`.
+
+```bash
+rustuse dev repair . --replace-managed .editorconfig
+rustuse dev repair . --replace-managed .editorconfig --write
+```
+
+A `review` status means some selected changes were skipped. Other changes
+may still have been applied with `--write`. Check the paths and reasons in
+the summary or the `skipped` list in `--json` output.
 
 Run repairs against a single `use-*` directory with a readable root
 `Cargo.toml`. A root package must match the directory name and have a
@@ -512,7 +526,7 @@ it attempts to undo earlier changes without overwriting subsequent edits.
 Check the reported paths if rollback is incomplete. The batch cannot
 guarantee recovery from a crash or simultaneous writers.
 
-The interactive maintainer menu can select all repairs or specific issue codes:
+Use the interactive maintainer menu to choose repair groups.
 
 ```bash
 rustuse dev

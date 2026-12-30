@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use crate::rustuse::facade::codes::FacadeIssueCode;
+use crate::rustuse::template::{TemplateScope, facade_templates};
 
 /// A supported group of facade repairs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -49,11 +50,26 @@ impl FromStr for FacadeFixGroup {
     }
 }
 
+/// Only an exact registered destination can authorize replacement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ManagedFileName(pub(super) &'static str);
+
+impl FromStr for ManagedFileName {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        facade_templates(TemplateScope::Repair)
+            .find(|template| template.destination == value)
+            .map(|template| Self(template.destination))
+            .ok_or_else(|| format!("unrecognized managed file `{value}`"))
+    }
+}
+
 /// A diagnostic issue or repair group selected for facade repair.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FacadeFixTarget {
     Issue(FacadeIssueCode),
     Group(FacadeFixGroup),
+    ReplaceManaged(ManagedFileName),
 }
 
 impl FromStr for FacadeFixTarget {
@@ -149,6 +165,9 @@ pub(crate) struct FacadeFixPlan {
     /// Canonical diagnostics that selected the planned mutations.
     pub(crate) source_issues: Vec<FacadeFixSourceIssue>,
 
+    /// Selected repairs withheld to preserve existing content.
+    pub(crate) skipped: Vec<SkippedRepair>,
+
     /// Files that differ from the expected state.
     pub(crate) changes: Vec<PlannedFileChange>,
 }
@@ -157,6 +176,13 @@ pub(crate) struct FacadeFixPlan {
 pub(crate) struct FacadeFixSourceIssue {
     pub(crate) code: FacadeIssueCode,
     pub(crate) path: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub(crate) struct SkippedRepair {
+    pub(crate) code: &'static str,
+    pub(crate) path: PathBuf,
+    pub(crate) reason: String,
 }
 
 impl FacadeFixPlan {

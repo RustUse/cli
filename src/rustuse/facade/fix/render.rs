@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use crate::output::Output;
 
-use super::model::{FacadeFixPlan, FacadeFixSummary, FixMode};
+use super::model::{FacadeFixPlan, FacadeFixSummary, FixMode, SkippedRepair};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -18,6 +18,7 @@ enum FacadeFixStatus {
     Ok,
     Fixed,
     DryRun,
+    Review,
 }
 
 impl FacadeFixStatus {
@@ -26,12 +27,13 @@ impl FacadeFixStatus {
             Self::Ok => "ok",
             Self::Fixed => "fixed",
             Self::DryRun => "dry-run",
+            Self::Review => "review",
         }
     }
 }
 
 #[derive(Debug, Serialize)]
-struct FacadeFixResponse {
+struct FacadeFixResponse<'a> {
     command: &'static str,
     status: FacadeFixStatus,
     root: PathBuf,
@@ -44,6 +46,7 @@ struct FacadeFixResponse {
     issues_selected: usize,
     source_issues: Vec<FacadeFixSourceIssueResponse>,
     changes: Vec<FacadeFixChangeResponse>,
+    skipped: &'a [SkippedRepair],
 }
 
 #[derive(Debug, Serialize)]
@@ -97,6 +100,7 @@ fn write_json_summary(
                 path: issue.path.clone(),
             })
             .collect(),
+        skipped: &plan.skipped,
         changes: summary
             .changes
             .iter()
@@ -134,6 +138,15 @@ fn write_text_summary(
     output.line(format!("files created: {}", plan.files_created()))?;
     output.line(format!("files unchanged: {}", summary.files_unchanged))?;
 
+    for skipped in &plan.skipped {
+        output.line(format!(
+            "skipped {} ({}): {}",
+            skipped.path.display(),
+            skipped.code,
+            skipped.reason
+        ))?;
+    }
+
     if plan.is_empty() {
         return Ok(());
     }
@@ -153,6 +166,9 @@ fn write_text_summary(
 }
 
 fn summary_status(plan: &FacadeFixPlan, summary: &FacadeFixSummary) -> FacadeFixStatus {
+    if !plan.skipped.is_empty() {
+        return FacadeFixStatus::Review;
+    }
     if !summary.has_changes() {
         return FacadeFixStatus::Ok;
     }

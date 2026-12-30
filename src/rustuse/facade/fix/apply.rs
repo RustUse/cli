@@ -105,6 +105,7 @@ mod tests {
             files_inspected: 1,
             files_unchanged: 0,
             source_issues: Vec::new(),
+            skipped: Vec::new(),
             changes: vec![change],
         }
     }

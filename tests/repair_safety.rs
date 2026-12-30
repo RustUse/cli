@@ -106,7 +106,18 @@ fn replacing_a_hard_link_preserves_the_other_name() {
         let outside = project.path().join("sentinel");
         let target = project.path().join("use-demo/.clippy.toml");
         fs::hard_link(&outside, &target).unwrap();
-        let result = managed(project.path(), command, "use-demo", true);
+        let result = run_raw_in(
+            &CliBinary::rustuse(),
+            project.path(),
+            &[
+                "dev",
+                command,
+                "use-demo",
+                "--replace-managed",
+                ".clippy.toml",
+                "--write",
+            ],
+        );
         assert!(
             result.status.success(),
             "{}",

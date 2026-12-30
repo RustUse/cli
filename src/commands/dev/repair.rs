@@ -12,6 +12,7 @@ use crate::{
     rustuse::facade::codes::FacadeIssueCode,
     rustuse::facade::fix::{
         self as repair_engine, FacadeFixGroup, FacadeFixOptions, FacadeFixTarget, FixMode,
+        ManagedFileName,
     },
 };
 
@@ -64,8 +65,8 @@ pub struct DevRepairArgs {
     #[arg(default_value = ".")]
     pub path: PathBuf,
 
-    /// Repair every currently detected supported issue.
-    #[arg(long, conflicts_with_all = ["codes", "groups"])]
+    /// Select all supported repairs. Preserve existing managed files.
+    #[arg(long, conflicts_with_all = ["codes", "groups", "replace_managed"])]
     pub all: bool,
 
     /// Restrict repairs to a stable issue code.
@@ -89,6 +90,11 @@ pub struct DevRepairArgs {
     )]
     pub groups: Vec<FacadeFixGroup>,
 
+    /// Select an existing managed file for complete replacement by its template.
+    /// Use its exact repository-relative name. Repeat for more files. Preview unless --write is set.
+    #[arg(long, value_name = "FILE", action = ArgAction::Append)]
+    pub(crate) replace_managed: Vec<ManagedFileName>,
+
     /// Write the planned repairs.
     ///
     /// Without this flag, the command performs a dry run.
@@ -104,6 +110,7 @@ impl DevRepairArgs {
             all: false,
             codes: Vec::new(),
             groups: Vec::new(),
+            replace_managed: Vec::new(),
             write: false,
         }
     }
@@ -162,6 +169,12 @@ fn explicit_targets(args: &DevRepairArgs) -> Vec<FacadeFixTarget> {
         .copied()
         .map(FacadeFixTarget::Issue)
         .chain(args.groups.iter().copied().map(FacadeFixTarget::Group))
+        .chain(
+            args.replace_managed
+                .iter()
+                .copied()
+                .map(FacadeFixTarget::ReplaceManaged),
+        )
         .collect::<Vec<_>>();
 
     deduplicate_targets(&targets)
@@ -182,9 +195,8 @@ fn deduplicate_targets(targets: &[FacadeFixTarget]) -> Vec<FacadeFixTarget> {
 pub(crate) fn select_targets_interactively() -> Result<Vec<FacadeFixTarget>> {
     if !std::io::stdin().is_terminal() {
         bail!(
-            "`rustuse dev repair` requires an interactive terminal when no \
-             repair selectors are specified; use `--all`, one or more \
-             `--code` flags, or one or more `--group` flags"
+            "`rustuse dev repair` requires an interactive terminal when no selectors are supplied. \
+             Use `--all`, `--code`, `--group`, or `--replace-managed`"
         );
     }
 
@@ -241,6 +253,7 @@ mod tests {
             all: true,
             codes: Vec::new(),
             groups: Vec::new(),
+            replace_managed: Vec::new(),
             write: false,
         };
 

@@ -305,7 +305,7 @@ impl FacadeDiagnostics {
             .iter()
             .flat_map(|manifest| {
                 manifest.issues.iter().map(|issue| {
-                    let repair = issue.repair.map(|mutation| {
+                    let repair = issue.repair.clone().map(|mutation| {
                         FacadeRepairDescriptor::manifest(manifest.path.clone(), mutation)
                     });
 

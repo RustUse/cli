@@ -18,7 +18,7 @@ mod plan;
 mod render;
 
 pub(crate) use model::{
-    FacadeFixGroup, FacadeFixOptions, FacadeFixSummary, FacadeFixTarget, FixMode,
+    FacadeFixGroup, FacadeFixOptions, FacadeFixSummary, FacadeFixTarget, FixMode, ManagedFileName,
 };
 
 /// Plans and applies repairs for one RustUse facade repository.
@@ -142,7 +142,10 @@ mod tests {
             let (dir, diagnostics) = guard::inspect(&facade.root.canonicalize().unwrap()).unwrap();
             fs::write(&path, "concurrent change").unwrap();
             let options = FacadeFixOptions::new(FixMode::Write)
-                .with_target(FacadeFixTarget::Group(FacadeFixGroup::ManagedFiles));
+                .with_target(FacadeFixTarget::Group(FacadeFixGroup::ManagedFiles))
+                .with_target(FacadeFixTarget::ReplaceManaged(
+                    "deny.toml".parse().unwrap(),
+                ));
             let plan = plan::build_plan(&diagnostics, &options).unwrap();
             let error = apply::apply_plan(&dir, &plan, options.mode).unwrap_err();
             assert!(error.to_string().contains("stale"));
