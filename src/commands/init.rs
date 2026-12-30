@@ -70,6 +70,11 @@ struct InitProject {
 }
 
 pub fn run(args: InitArgs, output: Output) -> Result<()> {
+    let response = output.result("init", initialize(args))?;
+    render(&output, &response)
+}
+
+fn initialize(args: InitArgs) -> Result<InitResponse> {
     let root = std::fs::canonicalize(&args.path)
         .with_context(|| format!("failed to resolve `{}`", args.path.display()))?;
 
@@ -86,30 +91,24 @@ pub fn run(args: InitArgs, output: Output) -> Result<()> {
             args.force,
         );
 
-        return render(&output, &response);
+        return Ok(response);
     }
 
     let contents = config::to_toml(&config)?;
 
-    if args.dry_run {
-        let response = response_for(&state, &config, InitStatus::Planned, true, args.force);
-
-        return render(&output, &response);
-    }
-
-    if args.force {
-        std::fs::write(&state.config_path, contents)
-            .with_context(|| format!("failed to write `{}`", state.config_path.display()))?;
+    project::initialize(&state, &contents, args.force, args.dry_run)?;
+    let status = if args.dry_run {
+        InitStatus::Planned
     } else {
-        project::write_config_new(&root, &contents)?;
-    }
-
-    project::create_tracking_dirs(&root)?;
-
-    let state = project::detect(&root);
-    let response = response_for(&state, &config, InitStatus::Ok, false, args.force);
-
-    render(&output, &response)
+        InitStatus::Ok
+    };
+    Ok(response_for(
+        &state,
+        &config,
+        status,
+        args.dry_run,
+        args.force,
+    ))
 }
 
 fn config_for(project_name: String) -> RustUseConfig {

@@ -1,8 +1,9 @@
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
+
+use crate::rustuse::utils::files;
 
 pub const CONFIG_FILE: &str = "rustuse.toml";
 pub const CARGO_FILE: &str = "Cargo.toml";
@@ -77,40 +78,49 @@ pub fn config_path(root: impl AsRef<Path>) -> PathBuf {
     root.as_ref().join(CONFIG_FILE)
 }
 
-/// Creates the standard `RustUse` tracking directories.
-///
-/// # Errors
-///
-/// Returns an error if either tracking directory cannot be created.
-pub fn create_tracking_dirs(root: impl AsRef<Path>) -> Result<()> {
-    let root = root.as_ref();
-    let cache_path = root.join(CACHE_DIR);
-    let snapshots_path = root.join(SNAPSHOTS_DIR);
+/// Check the complete layout before creating anything. Publish the config
+/// last so a blocked tracking directory cannot destroy a previous config.
+pub(crate) fn initialize(
+    state: &ProjectState,
+    contents: &str,
+    force: bool,
+    dry_run: bool,
+) -> Result<()> {
+    files::output_permissions(&state.config_path)?;
+    let mut missing = Vec::new();
+    for path in [
+        &state.state_dir_path,
+        &state.cache_dir_path,
+        &state.snapshots_dir_path,
+    ] {
+        if let Some(entry) = files::unlinked_metadata(path)? {
+            ensure!(
+                entry.is_dir(),
+                "expected a tracking directory at `{}`",
+                path.display()
+            );
+        } else {
+            missing.push(path);
+        }
+    }
+    if dry_run {
+        return Ok(());
+    }
 
-    fs::create_dir_all(&cache_path)
-        .with_context(|| format!("failed to create `{}`", cache_path.display()))?;
-
-    fs::create_dir_all(&snapshots_path)
-        .with_context(|| format!("failed to create `{}`", snapshots_path.display()))?;
-
-    Ok(())
-}
-
-/// Creates a new `rustuse.toml` without overwriting an existing file.
-///
-/// # Errors
-///
-/// Returns an error if the configuration file already exists, cannot be
-/// created, or cannot be written.
-pub fn write_config_new(root: impl AsRef<Path>, contents: &str) -> Result<()> {
-    let path = config_path(root);
-
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .with_context(|| format!("failed to create `{}`", path.display()))?;
-
-    file.write_all(contents.as_bytes())
-        .with_context(|| format!("failed to write `{}`", path.display()))
+    let mut created = Vec::new();
+    let result = (|| {
+        for path in missing {
+            fs::create_dir(path)
+                .with_context(|| format!("failed to create `{}`", path.display()))?;
+            created.push(path);
+        }
+        files::write_text(&state.config_path, contents, force && state.has_config)
+    })();
+    if result.is_err() {
+        // Remove only our own empty directories, never user files.
+        for path in created.into_iter().rev() {
+            let _ = fs::remove_dir(path);
+        }
+    }
+    result
 }

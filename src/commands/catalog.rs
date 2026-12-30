@@ -1,12 +1,15 @@
 //! Searches, inspects, generates, and validates the RustUse crate catalog.
 
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{Args, Subcommand};
 use serde::Serialize;
 
-use crate::{output::Output, rustuse::catalog};
+use crate::{
+    output::Output,
+    rustuse::{catalog, report::markdown::write_markdown},
+};
 
 #[derive(Debug, Args)]
 #[command(arg_required_else_help = true)]
@@ -187,11 +190,7 @@ fn generate(args: CatalogGenerateArgs, output: &Output) -> Result<()> {
         .collect::<String>();
 
     let status = if let Some(path) = &args.output {
-        output.result(
-            "catalog generate",
-            fs::write(path, contents)
-                .with_context(|| format!("failed to write `{}`", path.display())),
-        )?;
+        output.result("catalog generate", write_markdown(path, &contents, false))?;
 
         CatalogStatus::Written
     } else {

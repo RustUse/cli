@@ -265,7 +265,10 @@ rustuse list --all
 Creates `rustuse.toml`, `.rustuse/cache/` and `.rustuse/snapshots/`.
 The generated configuration uses Cargo by default. `--cargo-first` makes
 that choice explicit. An existing configuration is left alone unless you
-supply `--force`, which replaces the file.
+supply `--force`, which replaces the file. Initialization checks the tracking
+directories before replacing the configuration. It refuses linked tracking
+directories and linked configuration destinations, including Windows
+reparse points.
 
 ```bash
 rustuse init
@@ -322,7 +325,8 @@ rustuse catalog discover .
 
 The default output is a sorted bullet list. `--output` writes or replaces a
 file in an existing directory. `--json` changes the response on stdout only.
-The destination file still contains Markdown.
+The destination file still contains Markdown. The same file replacement
+rules apply to catalogs and reports.
 
 ```bash
 rustuse catalog generate .
@@ -416,6 +420,12 @@ rustuse-report.md
 Reports write Markdown even with `--json`. Choose a dedicated report path.
 An existing destination is overwritten. Relative `--output` paths resolve
 from the current working directory. Missing parent directories are created.
+
+Reports and generated catalogs reject symbolic links, Windows reparse
+points and read-only files at the destination. They also reject the names
+`Cargo.toml`, `Cargo.lock`, `rustuse.toml` and `rustuse.lock`. Choose a
+trusted output directory. Each write stages a complete file there and
+replaces only the selected directory entry, preserving other hard links.
 
 A facade report may include:
 
