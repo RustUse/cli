@@ -4,9 +4,7 @@
 //! diagnostics, renders manifest and managed-file changes, and records only
 //! files whose contents would change.
 
-use std::collections::BTreeSet;
-use std::fs;
-use std::io::ErrorKind;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -27,7 +25,7 @@ use crate::rustuse::template::{
 struct FacadeFixSelection {
     manifest_repairs: FacadeManifestRepairs,
     child_manifest_paths: BTreeSet<PathBuf>,
-    managed_file_paths: BTreeSet<PathBuf>,
+    managed_files: BTreeMap<PathBuf, Option<String>>,
     source_issues: Vec<FacadeFixSourceIssue>,
 }
 
@@ -65,8 +63,10 @@ impl FacadeFixSelection {
                         );
                     }
                 },
-                FacadeRepairDescriptor::ManagedFile { path } => {
-                    selection.managed_file_paths.insert(path.clone());
+                FacadeRepairDescriptor::ManagedFile { path, original } => {
+                    selection
+                        .managed_files
+                        .insert(path.clone(), original.clone());
                 },
             }
         }
@@ -248,7 +248,7 @@ pub(crate) fn build_plan(
         plan_child_manifest(&mut plan, &root, &facade_name, child, original)?;
     }
 
-    for managed_file_path in selection.managed_file_paths {
+    for (managed_file_path, original) in selection.managed_files {
         let template =
             facade_template(&managed_file_path, TemplateScope::Repair).with_context(|| {
                 format!(
@@ -257,7 +257,7 @@ pub(crate) fn build_plan(
                 )
             })?;
 
-        plan_managed_file(&mut plan, &root, template)?;
+        plan_managed_file(&mut plan, template, original)?;
     }
 
     plan.changes
@@ -305,7 +305,11 @@ fn plan_child_manifest(
     record_file_result(plan, root, manifest_path, original, rendered)
 }
 
-fn plan_managed_file(plan: &mut FacadeFixPlan, root: &Path, template: &TemplateFile) -> Result<()> {
+fn plan_managed_file(
+    plan: &mut FacadeFixPlan,
+    template: &TemplateFile,
+    original: Option<String>,
+) -> Result<()> {
     if template.kind != TemplateKind::Static {
         bail!(
             "repair template `{}` is not a static managed file",
@@ -316,38 +320,15 @@ fn plan_managed_file(plan: &mut FacadeFixPlan, root: &Path, template: &TemplateF
     let destination_path = Path::new(template.destination);
     validate_template_destination(destination_path)?;
 
-    let path = root.join(destination_path);
-    let expected = normalized_contents(template.source);
-
+    // Use the snapshot which selected this issue. Re-reading here could turn
+    // a missing-file repair into an overwrite of a newly created user file.
     plan.files_inspected += 1;
-
-    match fs::read_to_string(&path) {
-        Ok(original) => {
-            if normalized_contents(&original) == expected {
-                plan.files_unchanged += 1;
-                return Ok(());
-            }
-
-            plan.changes.push(PlannedFileChange {
-                path: relative_path(root, &path)?,
-                contents: expected,
-                original_contents: Some(original),
-                created: false,
-            });
-        },
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            plan.changes.push(PlannedFileChange {
-                path: relative_path(root, &path)?,
-                contents: expected,
-                original_contents: None,
-                created: true,
-            });
-        },
-        Err(error) => {
-            return Err(error)
-                .with_context(|| format!("failed to read managed file `{}`", path.display()));
-        },
-    }
+    plan.changes.push(PlannedFileChange {
+        path: destination_path.to_path_buf(),
+        contents: normalized_contents(template.source),
+        created: original.is_none(),
+        original_contents: original,
+    });
 
     Ok(())
 }

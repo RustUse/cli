@@ -52,7 +52,10 @@ fn inspect_managed_file(
                         ),
                     )
                     .with_surface(FacadeIssueSurface::ManagedFile)
-                    .with_repair(FacadeRepairDescriptor::managed_file(relative_path)),
+                    .with_repair(FacadeRepairDescriptor::managed_file(
+                        relative_path,
+                        Some(actual),
+                    )),
                 );
             }
         },
@@ -64,7 +67,7 @@ fn inspect_managed_file(
                     format!("managed file `{}` is missing", relative_path.display()),
                 )
                 .with_surface(FacadeIssueSurface::ManagedFile)
-                .with_repair(FacadeRepairDescriptor::managed_file(relative_path)),
+                .with_repair(FacadeRepairDescriptor::managed_file(relative_path, None)),
             );
         },
         Err(error) => {

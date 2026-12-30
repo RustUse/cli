@@ -122,6 +122,7 @@ pub(crate) enum FacadeRepairDescriptor {
     },
     ManagedFile {
         path: PathBuf,
+        original: Option<String>,
     },
 }
 
@@ -133,7 +134,10 @@ impl FacadeRepairDescriptor {
         }
     }
 
-    pub(crate) fn managed_file(path: impl Into<PathBuf>) -> Self {
-        Self::ManagedFile { path: path.into() }
+    pub(crate) fn managed_file(path: impl Into<PathBuf>, original: Option<String>) -> Self {
+        Self::ManagedFile {
+            path: path.into(),
+            original,
+        }
     }
 }

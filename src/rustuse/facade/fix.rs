@@ -9,9 +9,9 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::output::Output;
-use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
 
 mod apply;
+mod guard;
 mod manifest;
 mod model;
 mod plan;
@@ -30,9 +30,12 @@ pub(crate) fn run(
     options: FacadeFixOptions,
     output: Output,
 ) -> Result<FacadeFixSummary> {
-    let diagnostics = FacadeDiagnostics::inspect(root)?;
+    let (dir, diagnostics) = guard::inspect(root)?;
     let fix_plan = plan::build_plan(&diagnostics, &options)?;
-    let summary = apply::apply_plan(&fix_plan, options.mode)?;
+    if options.mode.writes_files() && !fix_plan.is_empty() {
+        guard::verify_manifests(&dir, &diagnostics)?;
+    }
+    let summary = apply::apply_plan(&dir, &fix_plan, options.mode)?;
 
     render::write_summary(&output, options.mode, &fix_plan, &summary)?;
 
@@ -47,6 +50,7 @@ mod tests {
 
     use super::*;
     use crate::rustuse::facade::codes::FacadeIssueCode;
+    use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
     use crate::rustuse::facade::fix::model::FacadeFixTarget;
 
     struct TestFacade {
@@ -115,7 +119,9 @@ mod tests {
         )
         .expect("failed to change manifest after planning");
 
-        let error = apply::apply_plan(&plan, FixMode::Write)
+        let dir =
+            cap_std::fs::Dir::open_ambient_dir(&facade.root, cap_std::ambient_authority()).unwrap();
+        let error = apply::apply_plan(&dir, &plan, FixMode::Write)
             .expect_err("stale repair plan should be rejected");
         assert!(error.to_string().contains("changed after planning"));
         assert!(
@@ -123,5 +129,41 @@ mod tests {
                 .expect("failed to read stale manifest")
                 .contains("default-members")
         );
+    }
+
+    #[test]
+    fn managed_file_changes_between_inspection_and_planning_are_preserved() {
+        for original in [None, Some("custom")] {
+            let facade = TestFacade::new("snapshot", "[workspace]\n");
+            let path = facade.root.join("deny.toml");
+            if let Some(contents) = original {
+                fs::write(&path, contents).unwrap();
+            }
+            let (dir, diagnostics) = guard::inspect(&facade.root.canonicalize().unwrap()).unwrap();
+            fs::write(&path, "concurrent change").unwrap();
+            let options = FacadeFixOptions::new(FixMode::Write)
+                .with_target(FacadeFixTarget::Group(FacadeFixGroup::ManagedFiles));
+            let plan = plan::build_plan(&diagnostics, &options).unwrap();
+            let error = apply::apply_plan(&dir, &plan, options.mode).unwrap_err();
+            assert!(error.to_string().contains("stale"));
+            assert_eq!(fs::read_to_string(path).unwrap(), "concurrent change");
+            assert!(!facade.root.join(".clippy.toml").exists());
+        }
+    }
+
+    #[test]
+    fn stale_child_facts_invalidate_a_root_repair() {
+        let facade = TestFacade::new("inventory", "[workspace]\n");
+        let child = facade.root.join("crates/child");
+        fs::create_dir(&child).unwrap();
+        let root = facade.root.canonicalize().unwrap();
+        let (dir, initial) = guard::inspect(&root).unwrap();
+        let path = child.join("Cargo.toml");
+        fs::write(&path, "[package]\nname = 'use-child'\n").unwrap();
+        assert!(guard::verify_manifests(&dir, &initial).is_err());
+        let (dir, updated) = guard::inspect(&root).unwrap();
+        guard::verify_manifests(&dir, &updated).unwrap();
+        fs::write(path, "[package]\nname = 'use-renamed'\n").unwrap();
+        assert!(guard::verify_manifests(&dir, &updated).is_err());
     }
 }

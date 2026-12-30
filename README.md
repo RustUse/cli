@@ -496,7 +496,21 @@ Apply all selected repairs:
 rustuse dev fix . --all --write
 ```
 
-By default, inspection, reporting, and repair planning are non-writing. `rustuse dev fix` writes changes only when `--write` is supplied.
+Both `rustuse dev fix` and `rustuse dev repair` preview changes by default.
+Only `--write` applies a repair. Preview the selected repairs first. Managed
+files that differ from the templates can be replaced in full.
+
+Run repairs against a single `use-*` directory with a readable root
+`Cargo.toml`. A root package must match the directory name and have a
+workspace or a `crates/` directory. Legacy virtual workspaces are accepted.
+Repair refuses symbolic links and Windows reparse points in the supplied
+path, managed files, and manifest paths.
+
+Writes require a filesystem with hard link support. RustUse stages changes,
+checks for stale inputs, and replaces files individually. If a write fails,
+it attempts to undo earlier changes without overwriting subsequent edits.
+Check the reported paths if rollback is incomplete. The batch cannot
+guarantee recovery from a crash or simultaneous writers.
 
 The interactive maintainer menu can select all repairs or specific issue codes:
 
