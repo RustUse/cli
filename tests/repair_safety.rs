@@ -147,13 +147,13 @@ fn linked_or_dangling_files_are_rejected_before_writing_anything() {
 #[cfg(any(unix, windows))]
 #[test]
 fn linked_roots_and_child_directories_are_refused() {
-    for link in ["alias", "use-demo/crates/child"] {
+    // mklink treats forward slashes in an argument as command switches.
+    let child = Path::new("use-demo").join("crates").join("child");
+    for (link, destination, input) in [
+        (Path::new("alias"), "use-demo", "alias/."),
+        (child.as_path(), "outside", "use-demo"),
+    ] {
         let project = TempProject::root_with_facade("demo");
-        let destination = if link == "alias" {
-            "use-demo"
-        } else {
-            "outside"
-        };
         project.create_dir(destination);
         let target = project.path().join(destination);
         let path = project.path().join(link);
@@ -169,14 +169,7 @@ fn linked_roots_and_child_directories_are_refused() {
                 .unwrap()
                 .success()
         );
-        rejected(
-            project.path(),
-            if link == "alias" {
-                "alias/."
-            } else {
-                "use-demo"
-            },
-        );
+        rejected(project.path(), input);
         assert!(!project.path().join("use-demo/.clippy.toml").exists());
         #[cfg(windows)]
         fs::remove_dir(path).unwrap();
