@@ -30,7 +30,7 @@ jobs:
           persist-credentials: false
 
       - &verify-tag
-        name: Verify tag, commit, main ancestry and publication policy
+        name: Verify tag, release notes, commit, main ancestry and publication policy
         run: python3 .github/scripts/release.py verify-tag
 
       - name: Check formatting, lints and documentation
@@ -114,13 +114,14 @@ jobs:
           (cd dist && sha256sum --check --strict SHA256SUMS)
 
       - *verify-tag
-      - name: Stage release assets
+      - name: Stage release assets and reviewed notes
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
-            --generate-notes --title "rustuse-cli $GITHUB_REF_NAME"
+            --notes-file ".github/release-notes/${GITHUB_REF_NAME}.md" \
+            --title "rustuse-cli $GITHUB_REF_NAME"
 
   publish-crate:
     name: Publish to crates.io

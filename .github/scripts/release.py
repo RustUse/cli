@@ -38,8 +38,24 @@ def package_version():
     return "v" + package["version"]
 
 
+def verify_notes(tag):
+    path = Path(".github/release-notes") / f"{tag}.md"
+    require(not any(parent.is_symlink() for parent in reversed(path.parents))
+            and not path.is_symlink() and path.is_file(),
+            f"Expected a regular release notes file without symlinks: {path}")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        raise SystemExit(f"Cannot read release notes {path}: {error}") from error
+    heading, _, body = text.partition("\n")
+    expected = f"# RustUse CLI {tag[1:]}"
+    require(heading == expected, f"Expected {path} to start with '{expected}'")
+    require(body.strip(), f"Missing release notes body in {path}")
+
+
 def verify_tag(tag, sha):
     require(tag == package_version(), "Tag does not match the Cargo version")
+    verify_notes(tag)
     require(output("git", "rev-parse", "HEAD") == sha, "Unexpected checkout")
     ref = f"refs/tags/{tag}"
     # Re-read the remote tag immediately before each privileged stage. Prefer
@@ -123,11 +139,13 @@ def main():
     parser.add_argument("operation", choices=["smoke", "verify-tag", "archive", "collect"])
     args = parser.parse_args()
     if args.operation == "smoke":
+        tag = package_version()
+        verify_notes(tag)
         host = next(line.split()[1] for line in output("rustc", "-vV").splitlines()
                     if line.startswith("host:"))
         require(host in TARGETS, f"Unexpected runner: {host}")
         with tempfile.TemporaryDirectory() as tmp:
-            build_archive(package_version(), host, Path("target/release"), Path(tmp))
+            build_archive(tag, host, Path("target/release"), Path(tmp))
         return
     tag = os.environ["GITHUB_REF_NAME"]
     if args.operation == "verify-tag":

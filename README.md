@@ -753,6 +753,18 @@ the archive checks.
 
 ### Release safeguards
 
+When bumping the version, include `.github/release-notes/v<VERSION>.md`
+in the same pull request. For example, version `0.2.0-beta.2` uses
+`.github/release-notes/v0.2.0-beta.2.md`.
+Start the UTF-8 file with `# RustUse CLI 0.2.0-beta.2`, using the exact
+Cargo version without the leading `v`. Follow the heading with a nonempty
+Markdown body. Keep earlier versions' files intact.
+
+PR archive checks and release validation reject missing, empty or
+mismatched notes and symlinks in the notes path. The draft uses the
+complete file from the tagged commit. There is no fallback to generated
+notes.
+
 Pull requests exercise native archive creation without publishing. The
 release workflow runs only for a newly pushed version tag. It verifies the
 exact package version and requires the tagged commit to be reachable from
