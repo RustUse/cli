@@ -4,6 +4,9 @@ use std::path::Path;
 
 use crate::rustuse::report::destination::PresenceCheck;
 
+const RELEASE_WORKFLOW: &str = "release.yml";
+const LEGACY_RELEASE_WORKFLOW: &str = "release-plz-release.yml";
+
 pub(crate) const REQUIRED_GITHUB_WORKFLOWS: &[&str] = &[
     "advisory-rust-quality.yml",
     "cargo-audit.yml",
@@ -15,7 +18,7 @@ pub(crate) const REQUIRED_GITHUB_WORKFLOWS: &[&str] = &[
     "publish-readiness.yml",
     "pull-request.yml",
     "release-plz-pr.yml",
-    "release-plz-release.yml",
+    RELEASE_WORKFLOW,
     "sbom.yml",
     "secrets.yml",
     "trivy.yml",
@@ -103,9 +106,17 @@ pub(crate) fn inspect_github_workflows(root: &Path) -> GitHubWorkflowReport {
 
     let required_workflows = REQUIRED_GITHUB_WORKFLOWS
         .iter()
-        .map(|workflow| {
+        .map(|&workflow| {
             let path = required_github_workflow_path(workflow);
             let present = file_exists(root, &path);
+
+            // Count publication once and report the canonical path if neither file exists.
+            if workflow == RELEASE_WORKFLOW && !present {
+                let legacy = required_github_workflow_path(LEGACY_RELEASE_WORKFLOW);
+                if file_exists(root, &legacy) {
+                    return PresenceCheck::new(legacy, true);
+                }
+            }
 
             PresenceCheck::new(path, present)
         })

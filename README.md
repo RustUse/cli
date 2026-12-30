@@ -604,6 +604,12 @@ managed templates and the presence of expected files. Review Rust
 re-exports, README tables and workflow behavior separately. File presence
 alone cannot verify their contents.
 
+For facade releases, the CLI accepts `.github/workflows/release.yml` or
+the legacy `.github/workflows/release-plz-release.yml`. If both exist, reports
+count one workflow and show `release.yml`. If neither exists, the CLI reports
+one missing file at `release.yml`. The separate `release-plz-pr.yml` check
+still applies.
+
 A facade must not contain a child crate with the same package name as the facade itself. For example, `use-quant` must not contain `crates/use-quant`.
 
 ## Continuous integration
