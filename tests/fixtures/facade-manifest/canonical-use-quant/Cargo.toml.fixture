@@ -1,0 +1,57 @@
+[package]
+authors.workspace = true
+categories.workspace = true
+description = "Composable quantitative building blocks for Rust."
+documentation = "https://docs.rs/use-quant"
+edition.workspace = true
+homepage = "https://rustuse.org/use-quant"
+include = ["LICENSE*", "README.md", "src/**", "examples/**"]
+keywords = ["quant", "rustuse"]
+license.workspace = true
+name = "use-quant"
+publish = true
+readme = "README.md"
+repository.workspace = true
+rust-version.workspace = true
+version = "0.1.0"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[workspace]
+default-members = ["."]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+authors = ["RustUse Contributors"]
+categories = ["development-tools"]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/RustUse/use-quant"
+rust-version = "1.95.0"
+
+[workspace.dependencies]
+use-math = { version = "0.1.0", path = "crates/use-math" }
+
+[features]
+default = []
+full = ["math"]
+math = ["dep:use-math"]
+
+[dependencies]
+use-math = { workspace = true, optional = true }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+expect_used = "warn"
+todo = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"
+
+[lints]
+workspace = true

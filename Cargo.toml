@@ -1,22 +1,53 @@
 [package]
 autobins = false
 categories = ["command-line-utilities", "development-tools", "development-tools::cargo-plugins"]
-description = "Command-line tooling for adopting, managing, and maintaining RustUse crates."
+description = "A CLI and Cargo subcommand for discovering RustUse crates and maintaining facade repositories."
+documentation = "https://docs.rs/rustuse-cli"
 edition = "2024"
 homepage = "https://rustuse.org/cli"
-keywords = ["cargo-subcommand", "cli", "dependency-manager", "rustuse", "rustuse-cli"]
+include = [
+    "/LICENSE",
+    "/LICENSE-APACHE",
+    "/LICENSE-MIT",
+    "/README.md",
+    "/src/**/*.rs",
+    "/src/templates/facade/.clippy.toml",
+    "/src/templates/facade/.editorconfig",
+    "/src/templates/facade/.gitattributes",
+    "/src/templates/facade/.gitleaks.toml",
+    "/src/templates/facade/.markdownlintignore",
+    "/src/templates/facade/.rustfmt.toml",
+    "/src/templates/facade/.taplo.toml",
+    "/src/templates/facade/.trivyignore",
+    "/src/templates/facade/deny.toml",
+    "/src/templates/facade/rust-toolchain.toml",
+    "/tests/**/*.rs",
+    "/tests/fixtures/**/*.toml.fixture",
+]
+keywords = ["cargo-subcommand", "cli", "developer-tools", "rustuse", "workspace"]
 license = "MIT OR Apache-2.0"
 name = "rustuse-cli"
 publish = ["crates-io"]
+readme = "README.md"
 repository = "https://github.com/RustUse/cli"
 rust-version = "1.95.0"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
+
+[package.metadata.docs.rs]
+all-features = true
 
 [workspace]
 resolver = "3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+expect_used = "warn"
+todo = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"
 
 [lints]
 workspace = true
@@ -35,22 +66,13 @@ path = "src/bin/cargo-rustuse.rs"
 
 [dependencies]
 anyhow = "1"
+cap-std = "4.0.3"
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 dialoguer = "0.12.0"
-ignore = "0.4"
+getrandom = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = "3.27.0"
 toml = "1"
-# use-rust = { version = "0.2.0", path = "../use-rust/crates/use-rust" }
-# use-rust = { version = "0.1.0" }
-# use-rustacean = { version = "0.2.0" }
-# use-cli = { version = "0.1.0" }
-# use-config = { version = "0.1.0" }
-# use-fs = { version = "0.1.0" }
-# use-git = { version = "0.1.0" }
-# use-diagnostic = { version = "0.1.0" }
-# use-id = { version = "0.1.0" }
-# use-text = { version = "0.1.0" }
-# use-time = { version = "0.1.0" }
-# use-validate = { version = "0.1.0" }
+toml_edit = "0.25.22"

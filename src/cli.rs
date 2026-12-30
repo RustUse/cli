@@ -36,7 +36,11 @@ pub(crate) struct Cli {
     #[arg(long, global = true, help = "Emit machine-readable JSON output.")]
     pub json: bool,
 
-    #[arg(long, global = true, help = "Accept safe defaults without prompting.")]
+    #[arg(
+        long,
+        global = true,
+        help = "Skip prompts. Supply required commands and repair selectors."
+    )]
     pub yes: bool,
 
     #[arg(
@@ -45,6 +49,13 @@ pub(crate) struct Cli {
         help = "Disable prompts and fail when required input has no default."
     )]
     pub non_interactive: bool,
+
+    #[arg(
+        long,
+        global = true,
+        help = "Report on a directory of RustUse facades (dev report only)."
+    )]
+    pub fleet: bool,
 
     #[command(subcommand)]
     pub command: Option<Commands>,
@@ -73,7 +84,20 @@ mod tests {
     }
 
     #[test]
-    fn cli_has_expected_top_level_commands() {
+    fn cli_has_global_fleet_option() {
+        let command = Cli::command();
+
+        let fleet = command
+            .get_arguments()
+            .find(|argument| argument.get_id() == "fleet")
+            .expect("expected the global --fleet option");
+
+        assert_eq!(fleet.get_long(), Some("fleet"));
+        assert!(fleet.is_global_set());
+    }
+
+    #[test]
+    fn cli_recognizes_supported_and_reserved_top_level_commands() {
         let command = Cli::command();
         let commands: Vec<_> = command
             .get_subcommands()
@@ -103,5 +127,93 @@ mod tests {
                 "upgrade",
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod readme_tests {
+    use std::collections::BTreeSet;
+
+    use clap::{Command, CommandFactory};
+
+    use super::Cli;
+    use crate::rustuse::catalog;
+
+    const README: &str = include_str!("../README.md");
+
+    fn collect_commands(group: &Command, prefix: &str, commands: &mut BTreeSet<String>) {
+        for cmd in group.get_subcommands().filter(|cmd| !cmd.is_hide_set()) {
+            let name = format!("{prefix} {}", cmd.get_name());
+            if cmd.has_subcommands() {
+                collect_commands(cmd, &name, commands);
+            } else {
+                commands.insert(name);
+            }
+        }
+    }
+
+    #[test]
+    fn readme_command_surface_matches_public_commands() {
+        let mut public = BTreeSet::new();
+        collect_commands(&Cli::command(), "rustuse", &mut public);
+        let reference = README
+            .split_once("## Command surface")
+            .unwrap()
+            .1
+            .split_once("## Global flags")
+            .unwrap()
+            .0;
+        let documented: BTreeSet<_> = reference
+            .lines()
+            .filter(|line| line.starts_with("rustuse "))
+            .map(|line| {
+                line.split_whitespace()
+                    .take_while(|word| !word.starts_with(['[', '<', '-']))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect();
+        assert_eq!(documented, public);
+    }
+
+    #[test]
+    fn readme_examples_parse_and_use_known_catalog_entries() {
+        // Check syntax and availability without executing any documented writes.
+        let cli = Cli::command();
+        for line in README
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix("rustuse ")
+                    .or_else(|| line.strip_prefix("cargo rustuse "))
+            })
+            .filter(|line| !line.contains(['[', '<']))
+        {
+            let args = std::iter::once("rustuse").chain(line.split_whitespace());
+            let parsed = cli
+                .clone()
+                .try_get_matches_from(args)
+                .unwrap_or_else(|error| panic!("{line}: {error}"));
+            let (mut cmd, mut matches) = (&cli, &parsed);
+            while let Some((name, child)) = matches.subcommand() {
+                cmd = cmd.find_subcommand(name).unwrap();
+                assert!(!cmd.is_hide_set(), "unavailable example: {line}");
+                matches = child;
+            }
+            match cmd.get_name() {
+                "search" => {
+                    let query = matches.get_one::<String>("query").unwrap();
+                    assert!(!catalog::search(query).is_empty(), "{line}");
+                },
+                "info" | "docs" | "add" => {
+                    if let Some(name) = matches.get_one::<String>("name") {
+                        assert!(catalog::find_by_name(name).is_some(), "{line}");
+                    }
+                    if cmd.get_name() == "add" {
+                        assert_eq!(matches.get_raw("mode").unwrap().next().unwrap(), "cargo");
+                    }
+                },
+                _ => {},
+            }
+        }
     }
 }

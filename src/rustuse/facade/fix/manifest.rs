@@ -1,508 +1,372 @@
-//! Cargo manifest discovery and repair for RustUse facades.
-//!
-//! This module performs TOML parsing and transformation only. It does not
-//! write files or produce terminal output.
+//! Targeted, format-preserving edits. This module only consumes snapshots.
+//! It never reads a second version of a manifest from the filesystem.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use anyhow::{Context, Result, bail, ensure};
+use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
-use anyhow::{Context, Result};
-
+use crate::rustuse::adapter::crates_io::category_slugs::{
+    MAX_CRATES_IO_CATEGORIES, is_valid_category_slug,
+};
 use crate::rustuse::config::{
     crate_documentation_url, facade_documentation_url, facade_repository_url,
 };
+use crate::rustuse::facade::issue::ManifestMutation as Edit;
+use crate::rustuse::facade::manifest::ManifestFileReport;
 
-const EXPECTED_WORKSPACE_MEMBERS: &[&str] = &["crates/*"];
-const EXPECTED_DEFAULT_MEMBERS: &[&str] = &["."];
+mod wiring;
 
-const DEFAULT_WORKSPACE_AUTHORS: &[&str] = &["RustUse Contributors"];
-const DEFAULT_WORKSPACE_CATEGORIES: &[&str] = &["data-structures", "development-tools"];
-
-const DEFAULT_EDITION: &str = "2024";
-const DEFAULT_LICENSE: &str = "MIT OR Apache-2.0";
-const DEFAULT_RUST_VERSION: &str = "1.95.0";
-const DEFAULT_PACKAGE_VERSION: &str = "0.1.0";
-const DEFAULT_RESOLVER: &str = "3";
-
-const INHERITED_PACKAGE_FIELDS: &[&str] = &[
-    "authors",
-    "edition",
-    "rust-version",
-    "license",
-    "repository",
-];
-
-const WORKSPACE_DEPENDENCY_SOURCE_FIELDS: &[&str] = &[
-    "version",
-    "path",
-    "git",
-    "branch",
-    "tag",
-    "rev",
-    "registry",
-    "registry-index",
-    "package",
-];
-
-/// Selects which parts of a facade manifest should be repaired.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct FacadeManifestRepairs {
-    pub(crate) workspace_shape: bool,
-    pub(crate) workspace_dependencies: bool,
-    pub(crate) facade_wiring: bool,
-    pub(crate) package_metadata: bool,
+pub(super) struct Inputs<'a> {
+    pub facade: &'a str,
+    pub report: &'a ManifestFileReport,
+    pub reports: &'a [ManifestFileReport],
+    /// Edited workspace when processing a child. The root uses its own document.
+    pub workspace: Option<&'a DocumentMut>,
+    pub has_readme: bool,
+    pub include_dependencies: bool,
+    pub include_shape: bool,
+    pub add_members: bool,
 }
 
-/// Manifest information discovered for one child crate.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct CrateInfo {
-    pub(crate) dir_name: String,
-    pub(crate) package_name: String,
-    pub(crate) version: Option<String>,
-    pub(crate) manifest_path: PathBuf,
+pub(super) fn parse(original: &str) -> Result<DocumentMut> {
+    let body = original.strip_prefix('\u{feff}').unwrap_or(original);
+    let doc = body.parse::<DocumentMut>()?;
+    // Refuse lossy round trips (e.g. interleaved dotted keys) before editing.
+    ensure!(
+        render(&doc, original)? == original,
+        "TOML layout would change"
+    );
+    Ok(doc)
 }
 
-impl CrateInfo {
-    pub(crate) fn dependency_name(&self) -> &str {
-        &self.package_name
+pub(super) fn render(doc: &DocumentMut, original: &str) -> Result<String> {
+    let mut text = doc.to_string();
+    if !original.ends_with('\n') && text.ends_with('\n') {
+        text.pop();
+    }
+    if original.contains("\r\n") {
+        text = text.replace('\n', "\r\n");
+    }
+    if original.starts_with('\u{feff}') {
+        text.insert(0, '\u{feff}');
+    }
+    toml::from_str::<toml::Table>(&text).context("refusing invalid TOML after repair")?;
+    Ok(text)
+}
+
+impl Inputs<'_> {
+    pub(super) fn apply(&self, doc: &mut DocumentMut, edit: &Edit) -> Result<()> {
+        match edit {
+            Edit::Workspace => {
+                ensure!(
+                    !doc.contains_key("workspace"),
+                    "incompatible workspace value"
+                );
+                table(doc, &["workspace"])?;
+                if !self.include_shape {
+                    return Ok(());
+                }
+                if self.add_members {
+                    self.apply(doc, &Edit::Members)?;
+                }
+                if doc.contains_key("package") {
+                    self.apply(doc, &Edit::DefaultMembers)?;
+                }
+                for part in [
+                    Edit::Resolver,
+                    Edit::WorkspacePackage,
+                    Edit::UnsafeCode,
+                    Edit::Clippy,
+                ] {
+                    self.apply(doc, &part)?;
+                }
+                if self.include_dependencies {
+                    self.apply(doc, &Edit::WorkspaceDependencies)?;
+                }
+                Ok(())
+            },
+            Edit::Members => {
+                ensure!(
+                    self.add_members,
+                    "crates/* needs child directories with Cargo.toml files"
+                );
+                workspace_member(doc, "members", "crates/*")
+            },
+            Edit::DefaultMembers => workspace_member(doc, "default-members", "."),
+            Edit::Resolver => set(doc, &["workspace"], "resolver", "3"),
+            Edit::WorkspacePackage => {
+                for key in [
+                    "authors",
+                    "edition",
+                    "license",
+                    "repository",
+                    "rust-version",
+                ] {
+                    self.apply(doc, &Edit::WorkspaceField(key))?;
+                }
+                Ok(())
+            },
+            Edit::WorkspaceField(field) => {
+                ensure!(
+                    *field != "license"
+                        || get(doc, &["workspace", "package", "license-file"]).is_none(),
+                    "preserved workspace.package.license-file"
+                );
+                let value = match *field {
+                    "authors" => Value::Array(["RustUse Contributors"].into_iter().collect()),
+                    "edition" => "2024".into(),
+                    "license" => "MIT OR Apache-2.0".into(),
+                    "rust-version" => "1.95.0".into(),
+                    "repository" => facade_repository_url(self.facade).into(),
+                    _ => bail!("unknown workspace package field {field}"),
+                };
+                set(doc, &["workspace", "package"], field, value)
+            },
+            Edit::UnsafeCode => set(
+                doc,
+                &["workspace", "lints", "rust"],
+                "unsafe_code",
+                "forbid",
+            ),
+            Edit::Clippy => create_clippy_lints(doc),
+            Edit::DocsRs => set(
+                doc,
+                &["package", "metadata", "docs", "rs"],
+                "all-features",
+                true,
+            ),
+            Edit::Lints => {
+                ensure!(
+                    get(self.workspace.unwrap_or(doc), &["workspace", "lints"])
+                        .is_some_and(Item::is_table_like),
+                    "missing workspace lints"
+                );
+                let lints = table(doc, &["lints"])?;
+                ensure!(
+                    lints.iter().all(|(k, _)| k == "workspace"),
+                    "preserved local lint rules"
+                );
+                set(doc, &["lints"], "workspace", true)
+            },
+            Edit::InheritField(field) => self.inherit(doc, field),
+            Edit::Publish => insert(doc, &["package"], "publish", true),
+            Edit::Readme => {
+                ensure!(self.has_readme, "no package README.md to reference");
+                insert(doc, &["package"], "readme", "README.md")
+            },
+            Edit::Documentation | Edit::Homepage => {
+                let name = self
+                    .report
+                    .package_name
+                    .as_deref()
+                    .context("missing package name")?;
+                if *edit == Edit::Documentation {
+                    insert(
+                        doc,
+                        &["package"],
+                        "documentation",
+                        format!("https://docs.rs/{name}"),
+                    )
+                } else {
+                    let url = if self.workspace.is_some() {
+                        crate_documentation_url(self.facade, name)
+                    } else {
+                        facade_documentation_url(self.facade)
+                    };
+                    insert(doc, &["package"], "homepage", url)
+                }
+            },
+            Edit::WorkspaceDependencies
+            | Edit::AddDependency(_)
+            | Edit::DependencyShape(_)
+            | Edit::DependencyPath(_)
+            | Edit::DependencyVersion(_)
+            | Edit::FacadeDependencies
+            | Edit::AddFacadeDependency(_)
+            | Edit::InheritDependency(_)
+            | Edit::Optional(_)
+            | Edit::Features
+            | Edit::DefaultFeatures
+            | Edit::ChildFeature(_)
+            | Edit::FullFeature
+            | Edit::FullMember(_) => self.wiring(doc, edit),
+        }
     }
 
-    pub(crate) fn feature_name(&self) -> String {
-        self.package_name
-            .strip_prefix("use-")
-            .unwrap_or(&self.package_name)
-            .to_owned()
-    }
-
-    fn effective_version(&self) -> &str {
-        self.version.as_deref().unwrap_or(DEFAULT_PACKAGE_VERSION)
+    fn inherit(&self, doc: &mut DocumentMut, field: &str) -> Result<()> {
+        let source = get(
+            self.workspace.unwrap_or(doc),
+            &["workspace", "package", field],
+        )
+        .with_context(|| format!("no workspace.package.{field} to inherit"))?;
+        if field == "categories" {
+            let values = source.as_array().context("invalid workspace categories")?;
+            let mut seen = std::collections::BTreeSet::new();
+            ensure!(
+                (1..=MAX_CRATES_IO_CATEGORIES).contains(&values.len())
+                    && values.iter().all(|v| v
+                        .as_str()
+                        .is_some_and(|s| is_valid_category_slug(s) && seen.insert(s))),
+                "invalid workspace categories"
+            );
+        } else {
+            let value = source
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .with_context(|| format!("invalid workspace.package.{field}"))?;
+            if let Some(local) = get(doc, &["package", field]) {
+                ensure!(
+                    local.as_str() == Some(value),
+                    "preserved local package.{field}"
+                );
+            }
+            ensure!(
+                field != "license" || get(doc, &["package", "license-file"]).is_none(),
+                "preserved package.license-file"
+            );
+        }
+        let mut inherited = InlineTable::new();
+        inherited.insert("workspace", true.into());
+        set(doc, &["package"], field, inherited)
     }
 }
 
-/// Discovers child crates beneath a facade's `crates/` directory.
-///
-/// A crate whose directory or package name matches the facade name is
-/// intentionally excluded. The facade package belongs at the repository root
-/// and must not also exist under `crates/`.
-pub(crate) fn discover_child_crates(
-    crates_dir: &Path,
-    facade_name: &str,
-) -> Result<Vec<CrateInfo>> {
-    if !crates_dir.is_dir() {
-        return Ok(Vec::new());
-    }
+fn get<'a>(doc: &'a DocumentMut, keys: &[&str]) -> Option<&'a Item> {
+    keys.iter()
+        .try_fold(doc.as_item(), |item, key| item.get(*key))
+}
 
-    let mut child_crates = Vec::new();
-
-    for entry in fs::read_dir(crates_dir)
-        .with_context(|| format!("failed to read `{}`", crates_dir.display()))?
-    {
-        let entry = entry.with_context(|| {
-            format!("failed to read an entry beneath `{}`", crates_dir.display())
-        })?;
-
-        let crate_dir = entry.path();
-
-        if !crate_dir.is_dir() {
-            continue;
-        }
-
-        let manifest_path = crate_dir.join("Cargo.toml");
-
-        if !manifest_path.is_file() {
-            continue;
-        }
-
-        let dir_name = crate_dir
-            .file_name()
-            .and_then(|name| name.to_str())
-            .with_context(|| {
-                format!(
-                    "crate directory `{}` does not have a valid UTF-8 name",
-                    crate_dir.display()
-                )
-            })?
-            .to_owned();
-
-        let original = fs::read_to_string(&manifest_path)
-            .with_context(|| format!("failed to read `{}`", manifest_path.display()))?;
-
-        let manifest = parse_manifest(&manifest_path, &original)?;
-        let package = manifest.get("package").and_then(toml::Value::as_table);
-
-        let package_name = package
-            .and_then(|package| package.get("name"))
-            .and_then(toml::Value::as_str)
-            .unwrap_or(&dir_name)
-            .to_owned();
-
-        if dir_name == facade_name || package_name == facade_name {
-            continue;
-        }
-
-        let version = package
-            .and_then(|package| package.get("version"))
-            .and_then(toml::Value::as_str)
-            .map(ToOwned::to_owned);
-
-        child_crates.push(CrateInfo {
-            dir_name,
-            package_name,
-            version,
-            manifest_path,
+/// Create only absent parents. Never convert an existing scalar into a table.
+fn table<'a>(doc: &'a mut DocumentMut, keys: &[&str]) -> Result<&'a mut dyn TableLike> {
+    let mut item = doc.as_item_mut();
+    for (index, key) in keys.iter().enumerate() {
+        let inline = item.is_inline_table() || item.as_table().is_some_and(Table::is_dotted);
+        let parent = item
+            .as_table_like_mut()
+            .with_context(|| format!("incompatible table {}", keys.join(".")))?;
+        item = parent.entry(key).or_insert_with(|| {
+            if inline {
+                toml_edit::value(InlineTable::new())
+            } else {
+                let mut child = Table::new();
+                child.set_implicit(index + 1 < keys.len());
+                Item::Table(child)
+            }
         });
     }
-
-    child_crates.sort_by(|left, right| {
-        left.package_name
-            .cmp(&right.package_name)
-            .then_with(|| left.dir_name.cmp(&right.dir_name))
-    });
-
-    Ok(child_crates)
+    item.as_table_like_mut()
+        .with_context(|| format!("incompatible table {}", keys.join(".")))
 }
 
-/// Repairs the combined package/workspace manifest at a facade repository root.
-pub(crate) fn repair_facade_manifest(
-    manifest_path: &Path,
-    original: &str,
-    facade_name: &str,
-    child_crates: &[CrateInfo],
-    repairs: FacadeManifestRepairs,
-) -> Result<String> {
-    let mut manifest = parse_manifest(manifest_path, original)?;
-
-    {
-        let root = manifest
-            .as_table_mut()
-            .context("expected Cargo.toml document to be a TOML table")?;
-
-        if repairs.workspace_shape {
-            repair_workspace_shape(root, facade_name);
-        }
-
-        if repairs.workspace_dependencies || repairs.facade_wiring {
-            repair_workspace_dependencies(root, child_crates);
-        }
-
-        if repairs.package_metadata {
-            repair_package_metadata(root, facade_name, facade_name, true);
-        }
-
-        if repairs.facade_wiring {
-            repair_facade_wiring(root, child_crates);
-        }
-    }
-
-    render_manifest(manifest_path, &manifest)
-}
-
-/// Repairs package metadata for one child crate manifest.
-pub(crate) fn repair_child_manifest(
-    manifest_path: &Path,
-    original: &str,
-    facade_name: &str,
-    child: &CrateInfo,
-) -> Result<String> {
-    let mut manifest = parse_manifest(manifest_path, original)?;
-
-    {
-        let root = manifest
-            .as_table_mut()
-            .context("expected Cargo.toml document to be a TOML table")?;
-
-        repair_package_metadata(root, facade_name, &child.package_name, false);
-    }
-
-    render_manifest(manifest_path, &manifest)
-}
-
-fn repair_workspace_shape(root: &mut toml::Table, facade_name: &str) {
-    let workspace = ensure_table(root, "workspace");
-
-    set_string_array(workspace, "members", EXPECTED_WORKSPACE_MEMBERS);
-
-    set_string_array(workspace, "default-members", EXPECTED_DEFAULT_MEMBERS);
-
-    set_string(workspace, "resolver", DEFAULT_RESOLVER);
-
-    let package = ensure_table(workspace, "package");
-
-    set_string_array_if_missing(package, "authors", DEFAULT_WORKSPACE_AUTHORS);
-
-    set_string_if_missing(package, "edition", DEFAULT_EDITION);
-    set_string_if_missing(package, "license", DEFAULT_LICENSE);
-    set_string_if_missing(package, "rust-version", DEFAULT_RUST_VERSION);
-
-    set_string(package, "repository", &facade_repository_url(facade_name));
-
-    set_string_array_if_missing(package, "categories", DEFAULT_WORKSPACE_CATEGORIES);
-
-    let lints = ensure_table(workspace, "lints");
-
-    let rust_lints = ensure_table(lints, "rust");
-    set_string(rust_lints, "unsafe_code", "forbid");
-
-    let clippy_lints = ensure_table(lints, "clippy");
-    repair_workspace_clippy_lints(clippy_lints);
-}
-
-fn repair_workspace_dependencies(root: &mut toml::Table, child_crates: &[CrateInfo]) {
-    let workspace = ensure_table(root, "workspace");
-    let dependencies = ensure_table(workspace, "dependencies");
-
-    for child in child_crates {
-        let mut dependency = toml::Table::new();
-
-        dependency.insert(
-            "version".to_owned(),
-            toml::Value::String(child.effective_version().to_owned()),
-        );
-
-        dependency.insert(
-            "path".to_owned(),
-            toml::Value::String(format!("crates/{}", child.dir_name)),
-        );
-
-        dependencies.insert(
-            child.dependency_name().to_owned(),
-            toml::Value::Table(dependency),
-        );
-    }
-}
-
-fn repair_package_metadata(
-    root: &mut toml::Table,
-    facade_name: &str,
-    package_name: &str,
-    is_facade_package: bool,
-) {
-    let package = ensure_table(root, "package");
-
-    set_string_if_missing(package, "name", package_name);
-    set_string_if_missing(package, "version", DEFAULT_PACKAGE_VERSION);
-
-    set_bool_if_missing(package, "publish", true);
-    set_string_if_missing(package, "readme", "README.md");
-
-    set_string(
-        package,
-        "documentation",
-        &format!("https://docs.rs/{package_name}"),
+fn insert(doc: &mut DocumentMut, keys: &[&str], name: &str, value: impl Into<Value>) -> Result<()> {
+    let parent = table(doc, keys)?;
+    ensure!(
+        !parent.contains_key(name),
+        "preserved existing {}.{name}",
+        keys.join(".")
     );
+    parent.insert(name, toml_edit::value(value));
+    Ok(())
+}
 
-    let homepage = if is_facade_package {
-        facade_documentation_url(facade_name)
+/// Assignment through the existing value retains key spelling, spacing and
+/// trailing comments. Replacing a container would discard its interior.
+fn set(doc: &mut DocumentMut, keys: &[&str], name: &str, value: impl Into<Value>) -> Result<()> {
+    let parent = table(doc, keys)?;
+    let mut next = value.into();
+    if let Some(old) = parent.get_mut(name) {
+        let value = old
+            .as_value_mut()
+            .filter(|v| !v.is_array() && !v.is_inline_table())
+            .with_context(|| format!("preserved structured value {}.{name}", keys.join(".")))?;
+        *next.decor_mut() = value.decor().clone();
+        *value = next;
     } else {
-        crate_documentation_url(facade_name, package_name)
+        parent.insert(name, Item::Value(next));
+    }
+    Ok(())
+}
+
+fn workspace_member(doc: &mut DocumentMut, key: &str, member: &str) -> Result<()> {
+    if get(doc, &["workspace", key]).and_then(Item::as_str) == Some(member) {
+        let mut array = Array::new();
+        array.push(member);
+        set(doc, &["workspace"], key, array)
+    } else {
+        append(doc, &["workspace"], key, member)
+    }
+}
+
+fn append(doc: &mut DocumentMut, keys: &[&str], name: &str, member: &str) -> Result<()> {
+    let parent = table(doc, keys)?;
+    let array = parent
+        .entry(name)
+        .or_insert_with(|| toml_edit::value(Array::new()))
+        .as_array_mut()
+        .with_context(|| format!("expected array {}.{name}", keys.join(".")))?;
+    if !array.iter().any(|v| v.as_str() == Some(member)) {
+        append_member(array, member);
+    }
+    Ok(())
+}
+
+// A multiline array stores its final comment either after the last value
+// or after its trailing comma. Keep that comment with the original member.
+fn append_member(array: &mut Array, member: &str) {
+    let last = array.iter().last();
+    let trailing = array.trailing_comma() || last.is_none();
+    let ending = if trailing {
+        array.trailing().as_str()
+    } else {
+        last.and_then(|v| v.decor().suffix())
+            .and_then(|s| s.as_str())
     };
-
-    set_string(package, "homepage", &homepage);
-
-    for field in INHERITED_PACKAGE_FIELDS {
-        set_workspace_true(package, field);
-    }
-
-    set_workspace_true(package, "categories");
-
-    let docs_rs = ensure_dotted_table(root, &["package", "metadata", "docs", "rs"]);
-
-    docs_rs.insert("all-features".to_owned(), toml::Value::Boolean(true));
-
-    let lints = ensure_table(root, "lints");
-    set_workspace_true(lints, "workspace");
-}
-
-fn repair_facade_wiring(root: &mut toml::Table, child_crates: &[CrateInfo]) {
-    repair_facade_dependencies(root, child_crates);
-    repair_facade_features(root, child_crates);
-}
-
-fn repair_facade_dependencies(root: &mut toml::Table, child_crates: &[CrateInfo]) {
-    let dependencies = ensure_table(root, "dependencies");
-
-    for child in child_crates {
-        let dependency_name = child.dependency_name();
-
-        let mut dependency = dependencies
-            .get(dependency_name)
-            .and_then(toml::Value::as_table)
-            .cloned()
-            .unwrap_or_default();
-
-        for source_field in WORKSPACE_DEPENDENCY_SOURCE_FIELDS {
-            dependency.remove(*source_field);
+    let Some((comment, closing_indent)) = ending.and_then(|s| s.rsplit_once('\n')) else {
+        array.push(member);
+        return;
+    };
+    let indent = last
+        .and_then(|v| v.decor().prefix())
+        .and_then(|s| s.as_str())
+        .and_then(|s| s.rsplit_once('\n'))
+        .map(|(_, indent)| indent)
+        .filter(|s| s.trim().is_empty())
+        .unwrap_or("    ");
+    let prefix = format!("{comment}\n{indent}");
+    let end = format!("\n{closing_indent}");
+    if trailing {
+        array.set_trailing(end);
+        array.push_formatted(Value::from(member).decorated(prefix, ""));
+    } else {
+        if let Some(value) = array.iter_mut().last() {
+            value.decor_mut().set_suffix("");
         }
-
-        dependency.insert("workspace".to_owned(), toml::Value::Boolean(true));
-
-        dependency.insert("optional".to_owned(), toml::Value::Boolean(true));
-
-        dependencies.insert(dependency_name.to_owned(), toml::Value::Table(dependency));
+        array.push_formatted(Value::from(member).decorated(prefix, end));
     }
 }
 
-fn repair_facade_features(root: &mut toml::Table, child_crates: &[CrateInfo]) {
-    let features = ensure_table(root, "features");
-
-    features.insert("default".to_owned(), toml::Value::Array(Vec::new()));
-
-    features.insert(
-        "full".to_owned(),
-        toml::Value::Array(
-            child_crates
-                .iter()
-                .map(CrateInfo::feature_name)
-                .map(toml::Value::String)
-                .collect(),
-        ),
-    );
-
-    for child in child_crates {
-        features.insert(
-            child.feature_name(),
-            toml::Value::Array(vec![toml::Value::String(format!(
-                "dep:{}",
-                child.dependency_name()
-            ))]),
-        );
+fn create_clippy_lints(doc: &mut DocumentMut) -> Result<()> {
+    let lints = table(doc, &["workspace", "lints", "clippy"])?;
+    for name in ["all", "cargo", "nursery", "pedantic"] {
+        let mut lint = InlineTable::new();
+        lint.insert("level", "warn".into());
+        lint.insert("priority", (-1).into());
+        lints.insert(name, toml_edit::value(lint));
     }
-}
-
-fn repair_workspace_clippy_lints(clippy: &mut toml::Table) {
-    set_lint_table_if_missing(clippy, "all", "warn", -1);
-
-    set_lint_table_if_missing(clippy, "cargo", "warn", -1);
-
-    set_lint_table_if_missing(clippy, "nursery", "warn", -1);
-
-    set_lint_table_if_missing(clippy, "pedantic", "warn", -1);
-
-    set_string_if_missing(clippy, "derivable_impls", "allow");
-
-    set_string_if_missing(clippy, "doc_markdown", "allow");
-
-    set_string_if_missing(clippy, "expect_used", "warn");
-
-    set_string_if_missing(clippy, "missing_const_for_fn", "allow");
-
-    set_string_if_missing(clippy, "missing_errors_doc", "allow");
-
-    set_string_if_missing(clippy, "module_name_repetitions", "allow");
-
-    set_string_if_missing(clippy, "multiple_crate_versions", "allow");
-
-    set_string_if_missing(clippy, "must_use_candidate", "allow");
-
-    set_string_if_missing(clippy, "return_self_not_must_use", "allow");
-
-    set_string_if_missing(clippy, "todo", "deny");
-    set_string_if_missing(clippy, "unimplemented", "deny");
-
-    set_string_if_missing(clippy, "unwrap_used", "warn");
-}
-
-fn parse_manifest(manifest_path: &Path, original: &str) -> Result<toml::Value> {
-    if original.trim().is_empty() {
-        return Ok(toml::Value::Table(toml::Table::new()));
+    for (name, level) in [
+        ("derivable_impls", "allow"),
+        ("doc_markdown", "allow"),
+        ("expect_used", "warn"),
+        ("missing_const_for_fn", "allow"),
+        ("missing_errors_doc", "allow"),
+        ("module_name_repetitions", "allow"),
+        ("multiple_crate_versions", "allow"),
+        ("must_use_candidate", "allow"),
+        ("return_self_not_must_use", "allow"),
+        ("todo", "deny"),
+        ("unimplemented", "deny"),
+        ("unwrap_used", "warn"),
+    ] {
+        lints.insert(name, toml_edit::value(level));
     }
-
-    toml::from_str(original)
-        .with_context(|| format!("failed to parse `{}`", manifest_path.display()))
-}
-
-fn render_manifest(manifest_path: &Path, manifest: &toml::Value) -> Result<String> {
-    let mut rendered = toml::to_string_pretty(manifest)
-        .with_context(|| format!("failed to render `{}`", manifest_path.display()))?;
-
-    if !rendered.ends_with('\n') {
-        rendered.push('\n');
-    }
-
-    Ok(rendered)
-}
-
-fn ensure_table<'a>(table: &'a mut toml::Table, key: &str) -> &'a mut toml::Table {
-    let is_table = table.get(key).and_then(toml::Value::as_table).is_some();
-
-    if !is_table {
-        table.insert(key.to_owned(), toml::Value::Table(toml::Table::new()));
-    }
-
-    table
-        .get_mut(key)
-        .and_then(toml::Value::as_table_mut)
-        .expect("table was inserted immediately above")
-}
-
-fn ensure_dotted_table<'a>(table: &'a mut toml::Table, path: &[&str]) -> &'a mut toml::Table {
-    let mut current = table;
-
-    for key in path {
-        current = ensure_table(current, key);
-    }
-
-    current
-}
-
-fn set_string(table: &mut toml::Table, key: &str, value: &str) {
-    table.insert(key.to_owned(), toml::Value::String(value.to_owned()));
-}
-
-fn set_string_if_missing(table: &mut toml::Table, key: &str, value: &str) {
-    if table.contains_key(key) {
-        return;
-    }
-
-    set_string(table, key, value);
-}
-
-fn set_bool_if_missing(table: &mut toml::Table, key: &str, value: bool) {
-    if table.contains_key(key) {
-        return;
-    }
-
-    table.insert(key.to_owned(), toml::Value::Boolean(value));
-}
-
-fn set_string_array(table: &mut toml::Table, key: &str, values: &[&str]) {
-    table.insert(
-        key.to_owned(),
-        toml::Value::Array(
-            values
-                .iter()
-                .map(|value| toml::Value::String((*value).to_owned()))
-                .collect(),
-        ),
-    );
-}
-
-fn set_string_array_if_missing(table: &mut toml::Table, key: &str, values: &[&str]) {
-    if table.contains_key(key) {
-        return;
-    }
-
-    set_string_array(table, key, values);
-}
-
-fn set_workspace_true(table: &mut toml::Table, key: &str) {
-    let mut workspace = toml::Table::new();
-
-    workspace.insert("workspace".to_owned(), toml::Value::Boolean(true));
-
-    table.insert(key.to_owned(), toml::Value::Table(workspace));
-}
-
-fn set_lint_table_if_missing(table: &mut toml::Table, key: &str, level: &str, priority: i64) {
-    if table.contains_key(key) {
-        return;
-    }
-
-    let mut lint = toml::Table::new();
-
-    lint.insert("level".to_owned(), toml::Value::String(level.to_owned()));
-
-    lint.insert("priority".to_owned(), toml::Value::Integer(priority));
-
-    table.insert(key.to_owned(), toml::Value::Table(lint));
+    Ok(())
 }

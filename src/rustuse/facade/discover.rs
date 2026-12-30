@@ -3,13 +3,19 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 
 pub(crate) use super::model::FacadeInfo;
 
 pub(crate) fn discover_facade(root: impl AsRef<Path>) -> Result<FacadeInfo> {
     let input_root = root.as_ref();
-    let root = fs::canonicalize(input_root).unwrap_or_else(|_| input_root.to_path_buf());
+    let root = fs::canonicalize(input_root)
+        .with_context(|| format!("failed to resolve facade `{}`", input_root.display()))?;
+    ensure!(
+        root.is_dir(),
+        "expected a facade directory at `{}`",
+        root.display()
+    );
 
     let name = root
         .file_name()

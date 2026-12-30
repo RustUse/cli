@@ -42,3 +42,42 @@ fn docs_json_mode_returns_machine_record() {
         "json output missing command field:\n{stdout}"
     );
 }
+
+#[test]
+fn docs_target_flags_require_a_name_and_must_be_exclusive() {
+    let bin = CliBinary::rustuse();
+    for args in [
+        vec!["docs", "--api"],
+        vec!["docs", "--workspace"],
+        vec!["docs", "use-math", "--api", "--workspace"],
+    ] {
+        let result = run_raw(&bin, &args);
+        assert_eq!(result.status.code(), Some(2), "{args:?}");
+        assert!(result.stdout.is_empty());
+    }
+}
+
+#[test]
+fn docs_returns_a_named_target_or_a_structured_failure() {
+    let project = common::TempProject::new();
+    for entry in common::ENTRIES {
+        for kind in ["api", "workspace"] {
+            let response = entry.json(
+                project.path(),
+                &["docs", "use-math", &format!("--{kind}")],
+                0,
+            );
+            assert_eq!(response["kind"], kind);
+            assert!(response["url"].as_str().unwrap().contains("/use-math/"));
+        }
+        let missing = entry.json(project.path(), &["docs", "use-geometry", "--workspace"], 1);
+        assert_eq!(missing["command"], "docs");
+        assert_eq!(missing["status"], "error");
+        assert!(
+            missing["message"]
+                .as_str()
+                .unwrap()
+                .contains("no workspace")
+        );
+    }
+}

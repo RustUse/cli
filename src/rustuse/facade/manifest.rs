@@ -2,11 +2,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result};
+use super::model::FacadeInfo;
 
 use crate::rustuse::adapter::crates_io::category_slugs::{
     MAX_CRATES_IO_CATEGORIES, is_valid_category_slug,
@@ -14,30 +13,20 @@ use crate::rustuse::adapter::crates_io::category_slugs::{
 
 use crate::rustuse::adapter::cargo::manifest::{
     has_string_or_workspace_true, read_manifest_with_diagnostics,
+    workspace_true as is_workspace_true,
 };
 use crate::rustuse::facade::codes::FacadeIssueCode;
+use crate::rustuse::facade::issue::ManifestMutation;
 
 const EXPECTED_WORKSPACE_MEMBERS: &[&str] = &["crates/*"];
+const EXPECTED_WORKSPACE_DEFAULT_MEMBERS: &[&str] = &["."];
 const RUSTUSE_GITHUB_ORG: &str = "https://github.com/RustUse";
 
 const REQUIRED_WORKSPACE_PACKAGE_FIELDS: &[&str] = &[
     "authors",
-    "categories",
     "edition",
     "license",
     "repository",
-    "rust-version",
-];
-
-const REQUIRED_PACKAGE_FIELDS: &[&str] = &[
-    "name",
-    "version",
-    "edition",
-    "license",
-    "repository",
-    "homepage",
-    "documentation",
-    "readme",
     "rust-version",
 ];
 
@@ -51,18 +40,16 @@ pub(crate) struct FacadeManifestReport {
 }
 
 impl FacadeManifestReport {
-    pub(crate) fn status(&self) -> &'static str {
-        if self.error_count() > 0 {
-            "error"
-        } else if self.warning_count() > 0 {
-            "warning"
-        } else {
-            "ok"
-        }
+    pub(crate) fn manifest_count(&self) -> usize {
+        self.manifests.iter().filter(|m| m.present).count()
     }
 
-    pub(crate) fn manifest_count(&self) -> usize {
-        self.manifests.len()
+    /// A legacy nested facade is still inspected, but isn't a focused child.
+    pub(crate) fn child_crate_count(&self) -> usize {
+        self.manifests
+            .iter()
+            .filter(|m| m.is_child_of(&self.facade_name))
+            .count()
     }
 
     pub(crate) fn issue_count(&self) -> usize {
@@ -71,38 +58,35 @@ impl FacadeManifestReport {
             .map(ManifestFileReport::issue_count)
             .sum()
     }
-
-    pub(crate) fn error_count(&self) -> usize {
-        self.manifests
-            .iter()
-            .map(ManifestFileReport::error_count)
-            .sum()
-    }
-
-    pub(crate) fn warning_count(&self) -> usize {
-        self.manifests
-            .iter()
-            .map(ManifestFileReport::warning_count)
-            .sum()
-    }
-
-    pub(crate) fn invalid_category_count(&self) -> usize {
-        self.manifests
-            .iter()
-            .map(ManifestFileReport::invalid_category_count)
-            .sum()
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ManifestFileReport {
     pub(crate) path: PathBuf,
     pub(crate) kind: ManifestKind,
+    pub(crate) present: bool,
+    pub(crate) has_package: bool,
+    pub(crate) original: Option<String>,
     pub(crate) package_name: Option<String>,
+    pub(crate) package_version: Option<String>,
     pub(crate) issues: Vec<ManifestIssue>,
 }
 
 impl ManifestFileReport {
+    fn is_child_of(&self, facade: &str) -> bool {
+        self.kind == ManifestKind::ChildPackage
+            && self.present
+            && self
+                .package_name
+                .as_deref()
+                .is_some_and(|name| !name.trim().is_empty() && name != facade)
+            && self.directory_name() != Some(facade)
+    }
+
+    fn directory_name(&self) -> Option<&str> {
+        self.path.parent()?.file_name()?.to_str()
+    }
+
     pub(crate) fn status(&self) -> &'static str {
         if self.error_count() > 0 {
             "error"
@@ -130,13 +114,6 @@ impl ManifestFileReport {
             .filter(|issue| issue.severity == ManifestIssueSeverity::Warning)
             .count()
     }
-
-    pub(crate) fn invalid_category_count(&self) -> usize {
-        self.issues
-            .iter()
-            .filter(|issue| issue.code == FacadeIssueCode::InvalidCategorySlug)
-            .count()
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -161,6 +138,7 @@ pub(crate) struct ManifestIssue {
     pub(crate) severity: ManifestIssueSeverity,
     pub(crate) code: FacadeIssueCode,
     pub(crate) message: String,
+    pub(crate) repair: Option<ManifestMutation>,
 }
 
 impl ManifestIssue {
@@ -169,6 +147,7 @@ impl ManifestIssue {
             severity: ManifestIssueSeverity::Error,
             code,
             message: message.into(),
+            repair: manifest_issue_mutation(code),
         }
     }
 
@@ -177,8 +156,45 @@ impl ManifestIssue {
             severity: ManifestIssueSeverity::Warning,
             code,
             message: message.into(),
+            repair: manifest_issue_mutation(code),
         }
     }
+
+    fn with_repair(mut self, mutation: ManifestMutation) -> Self {
+        self.repair = Some(mutation);
+        self
+    }
+}
+
+// Only unambiguous, fixed-key edits belong here. Validators attach dynamic
+// keys directly. Findings without a safe repair remain visible for review.
+const fn manifest_issue_mutation(code: FacadeIssueCode) -> Option<ManifestMutation> {
+    use FacadeIssueCode as Code;
+    use ManifestMutation as Edit;
+    Some(match code {
+        Code::MissingWorkspace => Edit::Workspace,
+        Code::MissingStandardWorkspaceMember | Code::MissingWorkspaceMembers => Edit::Members,
+        Code::MissingWorkspaceDefaultMembers => Edit::DefaultMembers,
+        Code::MissingWorkspaceResolver | Code::InvalidWorkspaceResolver => Edit::Resolver,
+        Code::MissingWorkspacePackage => Edit::WorkspacePackage,
+        Code::MissingWorkspaceUnsafeCodePolicy | Code::InvalidWorkspaceUnsafeCodePolicy => {
+            Edit::UnsafeCode
+        },
+        Code::MissingWorkspaceClippyLints => Edit::Clippy,
+        Code::MissingWorkspaceDependencies => Edit::WorkspaceDependencies,
+        Code::MissingFacadeDependencies => Edit::FacadeDependencies,
+        Code::MissingFacadeFeatures => Edit::Features,
+        Code::MissingFacadeDefaultFeatures => Edit::DefaultFeatures,
+        Code::MissingFacadeFullFeature => Edit::FullFeature,
+        Code::MissingPackagePublish => Edit::Publish,
+        Code::MissingPackageCategories => Edit::InheritField("categories"),
+        Code::InvalidPackageHomepage => Edit::Homepage,
+        Code::InvalidPackageDocumentation => Edit::Documentation,
+        Code::MissingPackageReadmeFile => Edit::Readme,
+        Code::MissingDocsRsAllFeatures | Code::InvalidDocsRsAllFeatures => Edit::DocsRs,
+        Code::MissingLintsWorkspace | Code::InvalidLintsWorkspace => Edit::Lints,
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -187,205 +203,151 @@ pub(crate) enum ManifestIssueSeverity {
     Warning,
 }
 
-impl ManifestIssueSeverity {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Error => "error",
-            Self::Warning => "warning",
+/// Read each discovered manifest once. The inventory, validators and repair
+/// planner all use the same package identities and source bytes.
+pub(crate) fn analyze_facade_repository_manifests(facade: &FacadeInfo) -> FacadeManifestReport {
+    let (mut root, value) = inspect_manifest(
+        facade,
+        &facade.manifest_path,
+        ManifestKind::WorkspaceRoot,
+        None,
+    );
+    let workspace_version = value.as_ref().and_then(workspace_package_version);
+    let children = facade
+        .crate_manifest_paths
+        .iter()
+        .map(|path| inspect_manifest(facade, path, ManifestKind::ChildPackage, workspace_version))
+        .collect::<Vec<_>>();
+    let mut crate_infos = BTreeMap::new();
+    let mut ambiguous = BTreeSet::new();
+    for (child, _) in &children {
+        if child.is_child_of(&facade.name)
+            && let (Some(name), Some(dir_name)) = (&child.package_name, child.directory_name())
+        {
+            let info = CrateManifestInfo {
+                dir_name: dir_name.to_owned(),
+                version: child.package_version.clone(),
+            };
+            if crate_infos.insert(name.clone(), info).is_some() {
+                ambiguous.insert(name.clone());
+            }
         }
     }
-}
-
-pub(crate) fn analyze_facade_repository_manifests(
-    facade_root: &Path,
-    facade_name: &str,
-) -> Result<FacadeManifestReport> {
-    let workspace_manifest_path = facade_root.join("Cargo.toml");
-    let crates_dir = facade_root.join("crates");
-
-    let crate_manifest_paths = discover_crate_manifest_paths(&crates_dir)?;
-    let crate_infos = collect_crate_infos(&crate_manifest_paths);
-
-    let child_crate_names = crate_infos
-        .values()
-        .filter(|info| info.dependency_name() != facade_name)
-        .map(|info| info.dependency_name().to_owned())
-        .collect::<BTreeSet<_>>();
-
-    let mut manifests = Vec::new();
-
-    let workspace_categories = analyze_workspace_root_manifest(
-        facade_root,
-        &workspace_manifest_path,
-        facade_name,
-        &child_crate_names,
-        &crate_infos,
-        &crate_manifest_paths,
-        &mut manifests,
-    );
-
-    for manifest_path in crate_manifest_paths {
-        analyze_package_manifest(
-            facade_root,
-            &manifest_path,
-            ManifestKind::ChildPackage,
-            facade_name,
-            &child_crate_names,
-            workspace_categories.as_deref(),
-            &mut manifests,
+    // Do not recommend wiring one arbitrary directory for a duplicate package.
+    for name in &ambiguous {
+        crate_infos.remove(name);
+    }
+    let names = crate_infos.keys().cloned().collect();
+    let mut categories = None;
+    if let Some(manifest) = &value {
+        categories = analyze_workspace_table(manifest, &facade.name, &crate_infos, &mut root);
+        if let Some(dependencies) = manifest
+            .get("workspace")
+            .and_then(|w| w.get("dependencies"))
+            .and_then(toml::Value::as_table)
+        {
+            validate_orphan_workspace_dependency_paths(
+                dependencies,
+                &crate_infos,
+                facade,
+                &mut root,
+            );
+        }
+        analyze_package_table(
+            manifest,
+            &facade.manifest_path,
+            ManifestKind::FacadePackage,
+            &facade.name,
+            &names,
+            categories.as_deref(),
+            &mut root,
         );
     }
-
-    Ok(FacadeManifestReport {
-        facade_name: facade_name.to_owned(),
+    let mut manifests = vec![root];
+    for (mut child, value) in children {
+        if let Some(name) = &child.package_name
+            && ambiguous.contains(name)
+        {
+            child.issues.push(ManifestIssue::error(
+                FacadeIssueCode::InvalidManifest,
+                format!("multiple child manifests declare package `{name}`"),
+            ));
+        }
+        if let Some(manifest) = value {
+            let path = child.path.clone();
+            analyze_package_table(
+                &manifest,
+                &path,
+                ManifestKind::ChildPackage,
+                &facade.name,
+                &names,
+                categories.as_deref(),
+                &mut child,
+            );
+        }
+        manifests.push(child);
+    }
+    FacadeManifestReport {
+        facade_name: facade.name.clone(),
         manifests,
-    })
-}
-
-fn analyze_workspace_root_manifest(
-    facade_root: &Path,
-    manifest_path: &Path,
-    facade_name: &str,
-    child_crate_names: &BTreeSet<String>,
-    crate_infos: &BTreeMap<String, CrateManifestInfo>,
-    crate_manifest_paths: &[PathBuf],
-    manifests: &mut Vec<ManifestFileReport>,
-) -> Option<Vec<String>> {
-    let mut report = ManifestFileReport {
-        path: relative_path(facade_root, manifest_path),
-        kind: ManifestKind::WorkspaceRoot,
-        package_name: None,
-        issues: Vec::new(),
-    };
-
-    if !manifest_path.is_file() {
-        report.issues.push(ManifestIssue::error(
-            FacadeIssueCode::MissingWorkspaceManifest,
-            "missing workspace root Cargo.toml",
-        ));
-        manifests.push(report);
-        return None;
     }
-
-    let Some(manifest) = read_manifest(manifest_path, &mut report) else {
-        manifests.push(report);
-        return None;
-    };
-
-    validate_nested_facade_package(
-        &manifest,
-        facade_root,
-        crate_manifest_paths,
-        crate_infos,
-        &mut report,
-    );
-
-    let workspace_categories =
-        analyze_workspace_table(&manifest, facade_name, crate_infos, &mut report);
-
-    analyze_package_table(
-        &manifest,
-        manifest_path,
-        ManifestKind::FacadePackage,
-        facade_name,
-        child_crate_names,
-        workspace_categories.as_deref(),
-        &mut report,
-    );
-
-    manifests.push(report);
-
-    workspace_categories
 }
 
-fn validate_nested_facade_package(
-    root_manifest: &toml::Value,
-    facade_root: &Path,
-    crate_manifest_paths: &[PathBuf],
-    crate_infos: &BTreeMap<String, CrateManifestInfo>,
-    report: &mut ManifestFileReport,
-) {
-    let Some(root_package_name) = root_manifest
-        .get("package")
-        .and_then(toml::Value::as_table)
-        .and_then(|package| package.get("name"))
-        .and_then(toml::Value::as_str)
-    else {
-        return;
-    };
-
-    let mut matching_directories = crate_manifest_paths
-        .iter()
-        .filter_map(|manifest_path| {
-            let dir_name = crate_dir_name(manifest_path)?;
-            let package_name = crate_infos
-                .values()
-                .find(|info| info.dir_name == dir_name)
-                .and_then(|info| info.package_name.as_deref());
-
-            (package_name == Some(root_package_name)).then(|| {
-                relative_path(facade_root, manifest_path)
-                    .parent()
-                    .unwrap_or_else(|| Path::new("crates"))
-                    .display()
-                    .to_string()
-            })
-        })
-        .collect::<Vec<_>>();
-
-    if matching_directories.is_empty() {
-        return;
-    }
-
-    matching_directories.sort();
-    matching_directories.dedup();
-
-    let directories = matching_directories
-        .iter()
-        .map(|directory| format!("`{directory}`"))
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    report.issues.push(ManifestIssue::warning(
-        FacadeIssueCode::NestedFacadePackage,
-        format!(
-            "Facade `{root_package_name}` must not also exist as a child crate under `crates/` (matching child directory: {directories}). Move the Facade package to the repository root and remove the nested package after preserving any required source, metadata, README, examples, and feature wiring."
-        ),
-    ));
+fn workspace_package_version(manifest: &toml::Value) -> Option<&str> {
+    manifest
+        .get("workspace")?
+        .get("package")?
+        .get("version")?
+        .as_str()
 }
 
-fn analyze_package_manifest(
-    facade_root: &Path,
-    manifest_path: &Path,
+fn inspect_manifest(
+    facade: &FacadeInfo,
+    path: &Path,
     kind: ManifestKind,
-    facade_name: &str,
-    child_crate_names: &BTreeSet<String>,
-    workspace_categories: Option<&[String]>,
-    manifests: &mut Vec<ManifestFileReport>,
-) {
+    workspace_version: Option<&str>,
+) -> (ManifestFileReport, Option<toml::Value>) {
     let mut report = ManifestFileReport {
-        path: relative_path(facade_root, manifest_path),
+        path: facade.relative_path(path).to_owned(),
         kind,
+        present: path.is_file(),
+        has_package: false,
+        original: None,
         package_name: None,
+        package_version: None,
         issues: Vec::new(),
     };
-
-    let Some(manifest) = read_manifest(manifest_path, &mut report) else {
-        manifests.push(report);
-        return;
-    };
-
-    analyze_package_table(
-        &manifest,
-        manifest_path,
-        kind,
-        facade_name,
-        child_crate_names,
-        workspace_categories,
-        &mut report,
-    );
-
-    manifests.push(report);
+    if kind == ManifestKind::WorkspaceRoot && !report.present {
+        report.issues.push(ManifestIssue::error(
+            FacadeIssueCode::MissingRootManifest,
+            "add the facade root `Cargo.toml`",
+        ));
+        return (report, None);
+    }
+    let value = read_manifest(path, &mut report);
+    if let Some(manifest) = &value
+        && let Some(package) = manifest.get("package").and_then(toml::Value::as_table)
+    {
+        report.has_package = true;
+        report.package_name = package
+            .get("name")
+            .and_then(toml::Value::as_str)
+            .map(str::to_owned);
+        let version = package.get("version");
+        let inherited = if kind == ManifestKind::WorkspaceRoot {
+            workspace_package_version(manifest)
+        } else {
+            workspace_version
+        };
+        report.package_version = if version.is_some_and(is_workspace_true) {
+            inherited
+        } else {
+            version.and_then(toml::Value::as_str)
+        }
+        .filter(|v| !v.trim().is_empty())
+        .map(str::to_owned);
+    }
+    (report, value)
 }
 
 fn analyze_workspace_table(
@@ -402,11 +364,11 @@ fn analyze_workspace_table(
         return None;
     };
 
-    match workspace.get("resolver").and_then(toml::Value::as_str) {
-        Some("3") => {},
+    match workspace.get("resolver") {
+        Some(resolver) if resolver.as_str() == Some("3") => {},
         Some(resolver) => report.issues.push(ManifestIssue::warning(
             FacadeIssueCode::InvalidWorkspaceResolver,
-            format!("expected [workspace].resolver = \"3\", found \"{resolver}\""),
+            format!("expected [workspace].resolver = \"3\", found `{resolver}`"),
         )),
         None => report.issues.push(ManifestIssue::warning(
             FacadeIssueCode::MissingWorkspaceResolver,
@@ -416,10 +378,16 @@ fn analyze_workspace_table(
 
     match workspace.get("members") {
         Some(value) if value.as_array().is_some() => {},
-        Some(_) => report.issues.push(ManifestIssue::warning(
-            FacadeIssueCode::InvalidWorkspaceMembers,
-            "expected [workspace].members to be an array",
-        )),
+        Some(value) => {
+            let mut issue = ManifestIssue::warning(
+                FacadeIssueCode::InvalidWorkspaceMembers,
+                "expected [workspace].members to be an array",
+            );
+            if value.as_str() == Some("crates/*") {
+                issue = issue.with_repair(ManifestMutation::Members);
+            }
+            report.issues.push(issue);
+        },
         None => report.issues.push(ManifestIssue::warning(
             FacadeIssueCode::MissingWorkspaceMembers,
             "missing [workspace].members",
@@ -427,6 +395,15 @@ fn analyze_workspace_table(
     }
 
     validate_workspace_members(workspace, report);
+
+    if manifest
+        .get("package")
+        .and_then(toml::Value::as_table)
+        .is_some()
+    {
+        validate_workspace_default_members(workspace, report);
+    }
+
     validate_workspace_dependencies(workspace, crate_infos, report);
     validate_workspace_lints(workspace, report);
 
@@ -442,10 +419,13 @@ fn analyze_workspace_table(
 
     for field in REQUIRED_WORKSPACE_PACKAGE_FIELDS {
         if !workspace_package.contains_key(*field) {
-            report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::MissingWorkspacePackageField,
-                format!("missing [workspace.package].{field}"),
-            ));
+            report.issues.push(
+                ManifestIssue::warning(
+                    FacadeIssueCode::MissingWorkspacePackageField,
+                    format!("missing [workspace.package].{field}"),
+                )
+                .with_repair(ManifestMutation::WorkspaceField(field)),
+            );
         }
     }
 
@@ -484,33 +464,59 @@ fn analyze_package_table(
         return;
     };
 
-    report.package_name = package
-        .get("name")
-        .and_then(toml::Value::as_str)
-        .map(ToOwned::to_owned);
-
-    for field in REQUIRED_PACKAGE_FIELDS {
-        if !package.contains_key(*field) {
-            report.issues.push(ManifestIssue::warning(
-                missing_package_field_code(field),
-                format!("missing [package].{field}"),
-            ));
-        }
-    }
+    validate_facade_child_name_collision(manifest_path, package, kind, facade_name, report);
 
     validate_package_name(package, kind, facade_name, report);
     validate_package_version(package, report);
     validate_package_publish(package, report);
     validate_package_homepage_and_documentation(package, report);
     validate_package_readme(package, report);
-    validate_workspace_inherited_package_fields(package, report);
+    validate_workspace_inherited_package_fields(manifest, package, report);
     validate_docs_rs_configuration(manifest, report);
-    validate_package_directory_name(manifest_path, package, kind, facade_name, report);
+    if kind == ManifestKind::ChildPackage {
+        validate_package_directory_name(manifest_path, package, report);
+    }
     analyze_package_categories(package, workspace_categories, report);
 
     if kind == ManifestKind::FacadePackage {
         validate_facade_dependency_and_feature_wiring(manifest, child_crate_names, report);
     }
+}
+
+fn validate_facade_child_name_collision(
+    manifest_path: &Path,
+    package: &toml::Table,
+    kind: ManifestKind,
+    facade_name: &str,
+    report: &mut ManifestFileReport,
+) {
+    if kind != ManifestKind::ChildPackage {
+        return;
+    }
+
+    let directory_name = manifest_path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str());
+    let package_name = package.get("name").and_then(toml::Value::as_str);
+
+    if directory_name != Some(facade_name) && package_name != Some(facade_name) {
+        return;
+    }
+
+    if package_name != Some(facade_name) {
+        report.issues.push(ManifestIssue::error(
+            FacadeIssueCode::FacadeChildNameCollision,
+            format!("Child directory `crates/{facade_name}` is reserved for the facade name. Rename the directory to match its child package."),
+        ));
+        return;
+    }
+    report.issues.push(ManifestIssue::error(
+        FacadeIssueCode::FacadeChildNameCollision,
+        format!(
+            "Child crate `{facade_name}` has the same name as the facade. Move the facade package to the repository root and remove the same-named child package."
+        ),
+    ));
 }
 
 fn validate_docs_rs_configuration(manifest: &toml::Value, report: &mut ManifestFileReport) {
@@ -545,27 +551,17 @@ fn validate_docs_rs_configuration(manifest: &toml::Value, report: &mut ManifestF
 fn validate_package_directory_name(
     manifest_path: &Path,
     package: &toml::Table,
-    kind: ManifestKind,
-    facade_name: &str,
     report: &mut ManifestFileReport,
 ) {
     let Some(package_name) = package.get("name").and_then(toml::Value::as_str) else {
         return;
     };
-
-    let expected_name = match kind {
-        ManifestKind::WorkspaceRoot | ManifestKind::FacadePackage => facade_name,
-        ManifestKind::ChildPackage => {
-            let Some(directory_name) = manifest_path
-                .parent()
-                .and_then(Path::file_name)
-                .and_then(|name| name.to_str())
-            else {
-                return;
-            };
-
-            directory_name
-        },
+    let Some(expected_name) = manifest_path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+    else {
+        return;
     };
 
     if package_name != expected_name {
@@ -584,10 +580,14 @@ fn validate_package_name(
     facade_name: &str,
     report: &mut ManifestFileReport,
 ) {
-    let Some(name) = package.get("name").and_then(toml::Value::as_str) else {
+    let Some(name) = package
+        .get("name")
+        .and_then(toml::Value::as_str)
+        .filter(|n| !n.trim().is_empty())
+    else {
         report.issues.push(ManifestIssue::error(
             FacadeIssueCode::InvalidPackageName,
-            "expected [package].name to be a string",
+            "expected [package].name to be a non-empty string",
         ));
         return;
     };
@@ -614,18 +614,24 @@ fn validate_package_name(
 }
 
 fn validate_package_version(package: &toml::Table, report: &mut ManifestFileReport) {
-    if !has_string_or_workspace_true(package, "version") {
+    if !package.contains_key("version") {
+        report.issues.push(ManifestIssue::warning(
+            FacadeIssueCode::MissingPackageField,
+            "missing [package].version",
+        ));
+    } else if !has_string_or_workspace_true(package, "version") || report.package_version.is_none()
+    {
         report.issues.push(ManifestIssue::warning(
             FacadeIssueCode::InvalidPackageVersion,
-            "expected [package].version to be a string or use version.workspace = true",
+            "expected a non-empty [package].version or a resolvable version.workspace = true",
         ));
     }
 }
 
 fn validate_package_publish(package: &toml::Table, report: &mut ManifestFileReport) {
-    match package.get("publish").and_then(toml::Value::as_bool) {
-        Some(true) => {},
-        Some(false) => report.issues.push(ManifestIssue::warning(
+    match package.get("publish") {
+        Some(toml::Value::Boolean(true)) => {},
+        Some(_) => report.issues.push(ManifestIssue::warning(
             FacadeIssueCode::InvalidPackagePublish,
             "expected [package].publish = true for publishable RustUse crates",
         )),
@@ -664,7 +670,38 @@ fn validate_package_readme(package: &toml::Table, report: &mut ManifestFileRepor
     }
 }
 
+fn validate_lints_workspace(manifest: &toml::Value, report: &mut ManifestFileReport) {
+    let Some(lints) = manifest.get("lints") else {
+        report.issues.push(ManifestIssue::warning(
+            FacadeIssueCode::MissingLintsWorkspace,
+            "missing `[lints] workspace = true`",
+        ));
+        return;
+    };
+
+    let Some(lints) = lints.as_table() else {
+        report.issues.push(ManifestIssue::warning(
+            FacadeIssueCode::InvalidLintsWorkspace,
+            "expected `[lints]` to be a table with `workspace = true`",
+        ));
+        return;
+    };
+
+    match lints.get("workspace") {
+        Some(value) if value.as_bool() == Some(true) => {},
+        Some(_) => report.issues.push(ManifestIssue::warning(
+            FacadeIssueCode::InvalidLintsWorkspace,
+            "expected `[lints] workspace = true`",
+        )),
+        None => report.issues.push(ManifestIssue::warning(
+            FacadeIssueCode::MissingLintsWorkspace,
+            "missing `[lints] workspace = true`",
+        )),
+    }
+}
+
 fn validate_workspace_inherited_package_fields(
+    manifest: &toml::Value,
     package: &toml::Table,
     report: &mut ManifestFileReport,
 ) {
@@ -672,23 +709,7 @@ fn validate_workspace_inherited_package_fields(
         check_workspace_inherited_package_field(package, field, report);
     }
 
-    if package.get("lints").is_some_and(is_workspace_true) {
-        return;
-    }
-
-    report.issues.push(ManifestIssue::warning(
-        FacadeIssueCode::MissingLintsWorkspace,
-        "expected [package].lints.workspace = true",
-    ));
-}
-
-fn missing_package_field_code(field: &str) -> FacadeIssueCode {
-    match field {
-        "readme" => FacadeIssueCode::MissingPackageReadmeFile,
-        "homepage" => FacadeIssueCode::InvalidPackageHomepage,
-        "documentation" => FacadeIssueCode::InvalidPackageDocumentation,
-        _ => FacadeIssueCode::MissingPackageField,
-    }
+    validate_lints_workspace(manifest, report);
 }
 
 fn analyze_package_categories(
@@ -730,10 +751,13 @@ fn check_workspace_inherited_package_field(
     report: &mut ManifestFileReport,
 ) {
     let Some(value) = package.get(field) else {
-        report.issues.push(ManifestIssue::warning(
-            FacadeIssueCode::MissingPackageInheritedField,
-            format!("missing [package].{field}.workspace = true"),
-        ));
+        report.issues.push(
+            ManifestIssue::warning(
+                FacadeIssueCode::MissingPackageInheritedField,
+                format!("missing [package].{field}.workspace = true"),
+            )
+            .with_repair(ManifestMutation::InheritField(field)),
+        );
         return;
     };
 
@@ -741,10 +765,13 @@ fn check_workspace_inherited_package_field(
         return;
     }
 
-    report.issues.push(ManifestIssue::warning(
-        FacadeIssueCode::PackageFieldNotInherited,
-        format!("expected [package].{field}.workspace = true"),
-    ));
+    report.issues.push(
+        ManifestIssue::warning(
+            FacadeIssueCode::PackageFieldNotInherited,
+            format!("expected [package].{field}.workspace = true"),
+        )
+        .with_repair(ManifestMutation::InheritField(field)),
+    );
 }
 
 fn collect_category_strings(
@@ -817,6 +844,7 @@ fn validate_workspace_members(workspace: &toml::Table, report: &mut ManifestFile
         return;
     };
 
+    let entries = members.len();
     let members = members
         .iter()
         .filter_map(toml::Value::as_str)
@@ -831,11 +859,46 @@ fn validate_workspace_members(workspace: &toml::Table, report: &mut ManifestFile
         }
     }
 
-    if members.len() != EXPECTED_WORKSPACE_MEMBERS.len() {
+    if entries != members.len()
+        || members
+            .iter()
+            .any(|member| !EXPECTED_WORKSPACE_MEMBERS.contains(member))
+    {
         report.issues.push(ManifestIssue::warning(
             FacadeIssueCode::NonStandardWorkspaceMembers,
             "expected [workspace].members to be exactly [\"crates/*\"]",
         ));
+    }
+}
+
+fn validate_workspace_default_members(workspace: &toml::Table, report: &mut ManifestFileReport) {
+    let Some(default_members) = workspace.get("default-members") else {
+        report.issues.push(ManifestIssue::warning(
+            FacadeIssueCode::MissingWorkspaceDefaultMembers,
+            "missing [workspace].default-members = [\".\"]",
+        ));
+        return;
+    };
+
+    let is_expected = default_members.as_array().is_some_and(|members| {
+        members.len() == EXPECTED_WORKSPACE_DEFAULT_MEMBERS.len()
+            && members
+                .iter()
+                .zip(EXPECTED_WORKSPACE_DEFAULT_MEMBERS)
+                .all(|(member, expected)| member.as_str() == Some(expected))
+    });
+
+    if !is_expected {
+        let mut issue = ManifestIssue::warning(
+            FacadeIssueCode::InvalidWorkspaceDefaultMembers,
+            "expected [workspace].default-members to be exactly [\".\"]",
+        );
+        if default_members.as_str() == Some(".")
+            || default_members.as_array().is_some_and(Vec::is_empty)
+        {
+            issue = issue.with_repair(ManifestMutation::DefaultMembers);
+        }
+        report.issues.push(issue);
     }
 }
 
@@ -846,16 +909,17 @@ fn validate_workspace_repository(
 ) {
     let expected = format!("{RUSTUSE_GITHUB_ORG}/{facade_name}");
 
-    match workspace_package
-        .get("repository")
-        .and_then(toml::Value::as_str)
+    if let Some(actual) = workspace_package.get("repository")
+        && actual.as_str() != Some(&expected)
     {
-        Some(actual) if actual == expected => {},
-        Some(actual) => report.issues.push(ManifestIssue::warning(
+        let mut issue = ManifestIssue::warning(
             FacadeIssueCode::InvalidWorkspaceRepository,
             format!("expected [workspace.package].repository = `{expected}`, found `{actual}`"),
-        )),
-        None => {},
+        );
+        if actual.is_str() {
+            issue = issue.with_repair(ManifestMutation::WorkspaceField("repository"));
+        }
+        report.issues.push(issue);
     }
 }
 
@@ -875,23 +939,28 @@ fn validate_workspace_dependencies(
         return;
     };
 
-    validate_all_workspace_dependency_versions(dependencies, report);
+    validate_all_workspace_dependency_versions(dependencies, crate_infos, report);
     validate_crate_workspace_dependencies(dependencies, crate_infos, report);
-    validate_orphan_workspace_dependency_paths(dependencies, crate_infos, report);
 }
 
 fn validate_all_workspace_dependency_versions(
     dependencies: &toml::Table,
+    crate_infos: &BTreeMap<String, CrateManifestInfo>,
     report: &mut ManifestFileReport,
 ) {
     for (dependency_name, dependency) in dependencies {
         let Some(dependency_table) = dependency.as_table() else {
-            report.issues.push(ManifestIssue::warning(
+            let mut issue = ManifestIssue::warning(
                 FacadeIssueCode::InvalidWorkspaceDependencyShape,
                 format!(
-                    "expected [workspace.dependencies].{dependency_name} to be an inline table with version"
+                    "RustUse expects [workspace.dependencies].{dependency_name} to be a table with a version"
                 ),
-            ));
+            );
+            if crate_infos.contains_key(dependency_name) && dependency.is_str() {
+                issue =
+                    issue.with_repair(ManifestMutation::DependencyShape(dependency_name.clone()));
+            }
+            report.issues.push(issue);
             continue;
         };
 
@@ -903,10 +972,16 @@ fn validate_all_workspace_dependency_versions(
                     "expected [workspace.dependencies].{dependency_name}.version to be a non-empty string"
                 ),
             )),
-            None => report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::MissingWorkspaceDependencyVersion,
-                format!("missing [workspace.dependencies].{dependency_name}.version"),
-            )),
+            None => {
+                let mut issue = ManifestIssue::warning(
+                    FacadeIssueCode::MissingWorkspaceDependencyVersion,
+                    format!("missing [workspace.dependencies].{dependency_name}.version"),
+                );
+                if crate_infos.contains_key(dependency_name) {
+                    issue = issue.with_repair(ManifestMutation::DependencyVersion(dependency_name.clone()));
+                }
+                report.issues.push(issue);
+            },
         }
     }
 }
@@ -916,41 +991,37 @@ fn validate_crate_workspace_dependencies(
     crate_infos: &BTreeMap<String, CrateManifestInfo>,
     report: &mut ManifestFileReport,
 ) {
-    for crate_info in crate_infos.values() {
-        let dependency_name = crate_info.dependency_name();
-
+    for (dependency_name, crate_info) in crate_infos {
         let Some(dependency) = dependencies.get(dependency_name) else {
-            report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::MissingWorkspaceDependency,
-                format!("missing [workspace.dependencies].{dependency_name}"),
-            ));
+            report.issues.push(
+                ManifestIssue::warning(
+                    FacadeIssueCode::MissingWorkspaceDependency,
+                    format!("missing [workspace.dependencies].{dependency_name}"),
+                )
+                .with_repair(ManifestMutation::AddDependency(dependency_name.to_owned())),
+            );
             continue;
         };
 
         let Some(dependency_table) = dependency.as_table() else {
-            report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::InvalidWorkspaceDependencyShape,
-                format!(
-                    "expected [workspace.dependencies].{dependency_name} to be an inline table"
-                ),
-            ));
+            // Already reported by validate_all_workspace_dependency_versions.
             continue;
         };
 
         let expected_path = format!("crates/{}", crate_info.dir_name);
 
-        match dependency_table.get("path").and_then(toml::Value::as_str) {
-            Some(actual_path) if actual_path == expected_path => {},
+        match dependency_table.get("path") {
+            Some(actual_path) if actual_path.as_str() == Some(&expected_path) => {},
             Some(actual_path) => report.issues.push(ManifestIssue::warning(
                 FacadeIssueCode::InvalidWorkspaceDependencyPath,
                 format!(
                     "expected [workspace.dependencies].{dependency_name}.path = `{expected_path}`, found `{actual_path}`"
                 ),
-            )),
+            ).with_repair(ManifestMutation::DependencyPath(dependency_name.to_owned()))),
             None => report.issues.push(ManifestIssue::warning(
                 FacadeIssueCode::MissingWorkspaceDependencyPath,
                 format!("missing [workspace.dependencies].{dependency_name}.path"),
-            )),
+            ).with_repair(ManifestMutation::DependencyPath(dependency_name.to_owned()))),
         }
 
         let actual_version = dependency_table
@@ -959,6 +1030,7 @@ fn validate_crate_workspace_dependencies(
 
         if let (Some(expected_version), Some(actual_version)) =
             (crate_info.version.as_deref(), actual_version)
+            && !actual_version.trim().is_empty()
             && actual_version != expected_version
         {
             report.issues.push(ManifestIssue::warning(
@@ -974,14 +1046,21 @@ fn validate_crate_workspace_dependencies(
 fn validate_orphan_workspace_dependency_paths(
     dependencies: &toml::Table,
     crate_infos: &BTreeMap<String, CrateManifestInfo>,
+    facade: &FacadeInfo,
     report: &mut ManifestFileReport,
 ) {
-    let valid_paths = crate_infos
-        .values()
-        .map(|info| format!("crates/{}", info.dir_name))
+    let valid_paths = facade
+        .crate_manifest_paths
+        .iter()
+        .filter_map(|path| facade.relative_path(path).parent())
         .collect::<BTreeSet<_>>();
 
     for (dependency_name, dependency) in dependencies {
+        // A known child already has a precise expected-path finding for
+        // this key. Orphans have no unambiguous child to repair it from.
+        if crate_infos.contains_key(dependency_name) {
+            continue;
+        }
         let Some(dependency_table) = dependency.as_table() else {
             continue;
         };
@@ -990,11 +1069,13 @@ fn validate_orphan_workspace_dependency_paths(
             continue;
         };
 
-        if path.starts_with("crates/") && !valid_paths.contains(path) {
+        let path = Path::new(path);
+        let path = path.strip_prefix(".").unwrap_or(path);
+        if path.starts_with("crates") && !valid_paths.contains(path) {
             report.issues.push(ManifestIssue::warning(
                 FacadeIssueCode::OrphanWorkspaceDependencyPath,
                 format!(
-                    "[workspace.dependencies].{dependency_name}.path points to `{path}`, but no matching crate manifest was found"
+                    "[workspace.dependencies].{dependency_name}.path points to `{}`, but no matching crate manifest was found", path.display()
                 ),
             ));
         }
@@ -1061,10 +1142,13 @@ fn validate_facade_child_dependencies(
 
     for child_crate in child_crate_names {
         let Some(dependency) = dependencies.get(child_crate) else {
-            report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::MissingFacadeChildDependency,
-                format!("missing [dependencies].{child_crate}"),
-            ));
+            report.issues.push(
+                ManifestIssue::warning(
+                    FacadeIssueCode::MissingFacadeChildDependency,
+                    format!("missing [dependencies].{child_crate}"),
+                )
+                .with_repair(ManifestMutation::AddFacadeDependency(child_crate.clone())),
+            );
             continue;
         };
 
@@ -1077,10 +1161,13 @@ fn validate_facade_child_dependencies(
         };
 
         if !is_workspace_true(dependency) {
-            report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::InvalidFacadeChildDependency,
-                format!("expected [dependencies].{child_crate}.workspace = true"),
-            ));
+            report.issues.push(
+                ManifestIssue::warning(
+                    FacadeIssueCode::InvalidFacadeChildDependency,
+                    format!("expected [dependencies].{child_crate}.workspace = true"),
+                )
+                .with_repair(ManifestMutation::InheritDependency(child_crate.clone())),
+            );
         }
 
         match dependency_table
@@ -1088,14 +1175,20 @@ fn validate_facade_child_dependencies(
             .and_then(toml::Value::as_bool)
         {
             Some(true) => {},
-            Some(false) => report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::InvalidFacadeChildDependency,
-                format!("expected [dependencies].{child_crate}.optional = true"),
-            )),
-            None => report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::MissingFacadeChildDependencyOptional,
-                format!("missing [dependencies].{child_crate}.optional = true"),
-            )),
+            Some(false) => report.issues.push(
+                ManifestIssue::warning(
+                    FacadeIssueCode::InvalidFacadeChildDependency,
+                    format!("expected [dependencies].{child_crate}.optional = true"),
+                )
+                .with_repair(ManifestMutation::Optional(child_crate.clone())),
+            ),
+            None => report.issues.push(
+                ManifestIssue::warning(
+                    FacadeIssueCode::MissingFacadeChildDependencyOptional,
+                    format!("missing [dependencies].{child_crate}.optional = true"),
+                )
+                .with_repair(ManifestMutation::Optional(child_crate.clone())),
+            ),
         }
     }
 }
@@ -1117,8 +1210,8 @@ fn validate_facade_features(
         return;
     };
 
-    match features.get("default").and_then(toml::Value::as_array) {
-        Some(default_features) if default_features.is_empty() => {},
+    match features.get("default") {
+        Some(default_features) if default_features.as_array().is_some_and(Vec::is_empty) => {},
         Some(_) => report.issues.push(ManifestIssue::warning(
             FacadeIssueCode::InvalidFacadeDefaultFeatures,
             "expected [features].default = []",
@@ -1144,32 +1237,29 @@ fn validate_facade_features(
     for child_crate in child_crate_names {
         let feature_name = feature_name_for_child_crate(child_crate);
 
-        /* if let Some(full_features) = &full_features {
-            if !full_features.contains(feature_name.as_str()) {
-                report.issues.push(ManifestIssue::warning(
-                    FacadeIssueCode::MissingFullFeatureMember,
-                    format!("expected [features].full to include `{feature_name}`"),
-                ));
-            }
-        } */
-
         if let Some(full_features) = &full_features
             && !full_features.contains(feature_name.as_str())
         {
-            report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::MissingFullFeatureMember,
-                format!("expected [features].full to include `{feature_name}`"),
-            ));
+            report.issues.push(
+                ManifestIssue::warning(
+                    FacadeIssueCode::MissingFullFeatureMember,
+                    format!("expected [features].full to include `{feature_name}`"),
+                )
+                .with_repair(ManifestMutation::FullMember(child_crate.clone())),
+            );
         }
 
         let Some(feature_values) = features
             .get(feature_name.as_str())
             .and_then(toml::Value::as_array)
         else {
-            report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::MissingFacadeChildFeature,
-                format!("missing [features].{feature_name}"),
-            ));
+            report.issues.push(
+                ManifestIssue::warning(
+                    FacadeIssueCode::MissingFacadeChildFeature,
+                    format!("missing [features].{feature_name}"),
+                )
+                .with_repair(ManifestMutation::ChildFeature(child_crate.clone())),
+            );
             continue;
         };
 
@@ -1177,122 +1267,21 @@ fn validate_facade_features(
         let expected_dep = format!("dep:{child_crate}");
 
         if !feature_values.contains(expected_dep.as_str()) {
-            report.issues.push(ManifestIssue::warning(
-                FacadeIssueCode::InvalidFacadeChildFeature,
-                format!("expected [features].{feature_name} to include `{expected_dep}`"),
-            ));
+            report.issues.push(
+                ManifestIssue::warning(
+                    FacadeIssueCode::InvalidFacadeChildFeature,
+                    format!("expected [features].{feature_name} to include `{expected_dep}`"),
+                )
+                .with_repair(ManifestMutation::ChildFeature(child_crate.clone())),
+            );
         }
     }
-}
-
-/* fn has_string_or_workspace_true(package: &toml::Table, field: &'static str) -> bool {
-    let Some(value) = package.get(field) else {
-        return false;
-    };
-
-    value.as_str().is_some() || is_workspace_true(value)
-} */
-
-fn is_workspace_true(value: &toml::Value) -> bool {
-    value
-        .as_table()
-        .and_then(|table| table.get("workspace"))
-        .and_then(toml::Value::as_bool)
-        .unwrap_or(false)
-}
-
-fn discover_crate_manifest_paths(crates_dir: &Path) -> Result<Vec<PathBuf>> {
-    if !crates_dir.is_dir() {
-        return Ok(Vec::new());
-    }
-
-    let mut manifests = Vec::new();
-
-    for entry in fs::read_dir(crates_dir)
-        .with_context(|| format!("failed to read `{}`", crates_dir.display()))?
-    {
-        let entry = entry?;
-        let path = entry.path();
-
-        if !path.is_dir() {
-            continue;
-        }
-
-        let manifest = path.join("Cargo.toml");
-
-        if manifest.is_file() {
-            manifests.push(manifest);
-        }
-    }
-
-    manifests.sort();
-
-    Ok(manifests)
-}
-
-fn relative_path(root: &Path, path: &Path) -> PathBuf {
-    path.strip_prefix(root).unwrap_or(path).to_path_buf()
-}
-
-fn crate_dir_name(manifest_path: &Path) -> Option<String> {
-    manifest_path
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        .map(ToOwned::to_owned)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct CrateManifestInfo {
     dir_name: String,
-    package_name: Option<String>,
     version: Option<String>,
-}
-
-impl CrateManifestInfo {
-    fn dependency_name(&self) -> &str {
-        self.package_name.as_deref().unwrap_or(&self.dir_name)
-    }
-}
-
-fn collect_crate_infos(crate_manifest_paths: &[PathBuf]) -> BTreeMap<String, CrateManifestInfo> {
-    let mut crate_infos = BTreeMap::new();
-
-    for manifest_path in crate_manifest_paths {
-        let Some(dir_name) = crate_dir_name(manifest_path) else {
-            continue;
-        };
-
-        let raw = fs::read_to_string(manifest_path).ok();
-        let manifest = raw
-            .as_deref()
-            .and_then(|raw| toml::from_str::<toml::Value>(raw).ok());
-
-        let package = manifest
-            .as_ref()
-            .and_then(|manifest| manifest.get("package"))
-            .and_then(toml::Value::as_table);
-
-        let package_name = package
-            .and_then(|package| package.get("name"))
-            .and_then(toml::Value::as_str)
-            .map(ToOwned::to_owned);
-
-        let version = package
-            .and_then(|package| package.get("version"))
-            .and_then(toml::Value::as_str)
-            .map(ToOwned::to_owned);
-
-        let info = CrateManifestInfo {
-            dir_name,
-            package_name,
-            version,
-        };
-
-        crate_infos.insert(info.dependency_name().to_owned(), info);
-    }
-
-    crate_infos
 }
 
 fn feature_name_for_child_crate(crate_name: &str) -> String {
@@ -1320,6 +1309,7 @@ fn manifest_diagnostic_code(code: &str) -> FacadeIssueCode {
 
 fn read_manifest(path: &Path, report: &mut ManifestFileReport) -> Option<toml::Value> {
     let read = read_manifest_with_diagnostics(path);
+    report.original = read.raw().map(ToOwned::to_owned);
 
     if let Some(diagnostic) = read.diagnostic() {
         report.issues.push(ManifestIssue::error(
@@ -1329,4 +1319,139 @@ fn read_manifest(path: &Path, report: &mut ManifestFileReport) -> Option<toml::V
     }
 
     read.into_value()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn workspace_report() -> ManifestFileReport {
+        ManifestFileReport {
+            path: PathBuf::from("Cargo.toml"),
+            kind: ManifestKind::WorkspaceRoot,
+            present: true,
+            has_package: true,
+            original: None,
+            package_name: None,
+            package_version: None,
+            issues: Vec::new(),
+        }
+    }
+
+    fn default_members_issues(workspace_source: &str) -> Vec<FacadeIssueCode> {
+        let manifest = toml::from_str::<toml::Value>(workspace_source)
+            .expect("workspace fixture should be valid TOML");
+        let workspace = manifest
+            .get("workspace")
+            .and_then(toml::Value::as_table)
+            .expect("workspace fixture should contain [workspace]");
+        let mut report = workspace_report();
+
+        validate_workspace_default_members(workspace, &mut report);
+
+        report.issues.into_iter().map(|issue| issue.code).collect()
+    }
+
+    fn lints_workspace_issues(source: &str) -> Vec<ManifestIssue> {
+        let manifest =
+            toml::from_str::<toml::Value>(source).expect("lints fixture should be valid TOML");
+        let mut report = workspace_report();
+
+        validate_lints_workspace(&manifest, &mut report);
+
+        report.issues
+    }
+
+    #[test]
+    fn canonical_workspace_default_members_are_valid() {
+        assert!(default_members_issues("[workspace]\ndefault-members = [\".\"]").is_empty());
+    }
+
+    #[test]
+    fn missing_workspace_default_members_has_one_diagnostic() {
+        assert_eq!(
+            default_members_issues("[workspace]"),
+            vec![FacadeIssueCode::MissingWorkspaceDefaultMembers]
+        );
+    }
+
+    #[test]
+    fn invalid_workspace_default_members_has_one_diagnostic() {
+        for source in [
+            "[workspace]\ndefault-members = \".\"",
+            "[workspace]\ndefault-members = []",
+            "[workspace]\ndefault-members = [\"crates/use-demo\"]",
+            "[workspace]\ndefault-members = [\".\", \".\"]",
+            "[workspace]\ndefault-members = [\".\", \"crates/use-demo\"]",
+            "[workspace]\ndefault-members = [1]",
+        ] {
+            assert_eq!(
+                default_members_issues(source),
+                vec![FacadeIssueCode::InvalidWorkspaceDefaultMembers],
+                "unexpected diagnostics for {source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn canonical_lints_workspace_is_valid() {
+        assert!(lints_workspace_issues("[lints]\nworkspace = true").is_empty());
+    }
+
+    #[test]
+    fn missing_lints_workspace_has_one_diagnostic() {
+        for source in ["", "[lints]"] {
+            let issues = lints_workspace_issues(source);
+
+            assert_eq!(issues.len(), 1, "unexpected diagnostics for {source:?}");
+            assert_eq!(issues[0].code, FacadeIssueCode::MissingLintsWorkspace);
+            assert_eq!(issues[0].repair, Some(ManifestMutation::Lints));
+        }
+    }
+
+    #[test]
+    fn invalid_lints_workspace_has_one_diagnostic() {
+        for source in [
+            "[lints]\nworkspace = false",
+            "[lints]\nworkspace = \"true\"",
+            "lints = \"invalid\"",
+        ] {
+            let issues = lints_workspace_issues(source);
+
+            assert_eq!(issues.len(), 1, "unexpected diagnostics for {source:?}");
+            assert_eq!(issues[0].code, FacadeIssueCode::InvalidLintsWorkspace);
+            assert_eq!(issues[0].repair, Some(ManifestMutation::Lints));
+        }
+    }
+
+    #[test]
+    fn canonical_use_quant_fixture_has_no_manifest_issues() {
+        // Cargo excludes nested packages from .crate archives. Materialize
+        // the fixture manifests only inside this test's temporary workspace.
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/facade-manifest/canonical-use-quant");
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().join("use-quant");
+        for path in ["", "crates/use-math"] {
+            let dir = root.join(path);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::copy(
+                source.join(path).join("Cargo.toml.fixture"),
+                dir.join("Cargo.toml"),
+            )
+            .unwrap();
+        }
+        let facade = crate::rustuse::facade::discover::discover_facade(root).unwrap();
+        let report = analyze_facade_repository_manifests(&facade);
+
+        assert_eq!(report.manifest_count(), 2);
+        assert!(
+            report
+                .manifests
+                .iter()
+                .all(|manifest| manifest.issues.is_empty()),
+            "canonical fixture should have no manifest issues: {:?}",
+            report.manifests
+        );
+    }
 }

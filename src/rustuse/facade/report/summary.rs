@@ -1,7 +1,13 @@
+use crate::rustuse::diagnostics::FilteredDiagnostics;
 use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
 use crate::rustuse::report::markdown::yes_no;
 
-pub(crate) fn write_summary(markdown: &mut String, diagnostics: &FacadeDiagnostics) {
+pub(crate) fn write_summary(
+    markdown: &mut String,
+    diagnostics: &FacadeDiagnostics,
+    selected: &FilteredDiagnostics<'_>,
+    filter_active: bool,
+) {
     markdown.push_str("# RustUse Facade Report\n\n");
     markdown.push_str("## Summary\n\n");
 
@@ -27,17 +33,46 @@ pub(crate) fn write_summary(markdown: &mut String, diagnostics: &FacadeDiagnosti
         diagnostics.facade.crate_count()
     ));
     markdown.push_str(&format!(
+        "- Child crates detected: `{}`\n",
+        diagnostics.manifest.child_crate_count()
+    ));
+    markdown.push_str(&format!(
         "- Manifests inspected: `{}`\n",
         diagnostics.manifest.manifest_count()
     ));
-    markdown.push_str(&format!("- Issues: `{}`\n", diagnostics.issue_count()));
-    markdown.push_str(&format!("- Errors: `{}`\n", diagnostics.error_count()));
-    markdown.push_str(&format!("- Warnings: `{}`\n", diagnostics.warning_count()));
+    markdown.push_str(&format!(
+        "- Issues: `{}`\n",
+        selected.selected_issue_count()
+    ));
+    markdown.push_str(&format!("- Errors: `{}`\n", selected.error_count()));
+    markdown.push_str(&format!("- Warnings: `{}`\n", selected.warning_count()));
+    markdown.push_str(&format!(
+        "- Cargo manifest issues: `{}`\n",
+        selected.manifest_issue_count()
+    ));
+    if filter_active {
+        markdown.push_str(&format!(
+            "- Total issues: `{}`\n",
+            selected.total_issue_count
+        ));
+        markdown.push_str(&format!(
+            "- Total Cargo manifest issues: `{}`\n",
+            diagnostics.manifest.issue_count()
+        ));
+    }
     markdown.push_str(&format!(
         "- Fixable issues: `{}`\n",
-        diagnostics.fixable_count()
+        selected.fixable_count()
     ));
-    markdown.push_str(&format!("- Status: **{}**\n\n", diagnostics.status()));
+    markdown.push_str(&format!(
+        "- Manual review required: `{}`\n",
+        selected.manual_review_count()
+    ));
+    markdown.push_str(&format!("- Status: **{}**\n", selected.status()));
+    markdown.push_str(&format!(
+        "- Overall facade status: **{}**\n\n",
+        diagnostics.status()
+    ));
 }
 
 pub(crate) fn write_notes(markdown: &mut String) {
@@ -47,10 +82,10 @@ pub(crate) fn write_notes(markdown: &mut String) {
         "- A facade repository is expected to contain `.git`, `Cargo.toml`, and `crates/`.\n",
     );
     markdown.push_str(
-        "- Child crates are direct directories under `crates/` with their own `Cargo.toml`.\n",
+        "- Child counts exclude facade name collisions. Every discovered manifest is still inspected.\n",
     );
     markdown.push_str(
-        "- Diagnostics are shared by report, status, plan, and fix so all dev commands use the same issue source.\n",
+        "- Status summarizes selected findings. Overall status and repository inventory cover the entire facade.\n",
     );
     markdown.push('\n');
 }

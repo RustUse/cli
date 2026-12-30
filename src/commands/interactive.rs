@@ -3,35 +3,30 @@
 //! The menu collects command arguments and delegates execution to the
 //! corresponding command modules.
 
-use std::io::IsTerminal;
 use std::path::PathBuf;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use dialoguer::{Confirm, Input, Select, theme::ColorfulTheme};
 
 use crate::output::Output;
 
+use super::Interaction;
 use super::NamedCommandArgs;
 use super::add::{self, AddArgs, AddMode};
 use super::catalog::{
     self, CatalogArgs, CatalogCommand, CatalogGenerateArgs, CatalogInfoArgs, CatalogPathArgs,
     CatalogSearchArgs,
 };
-use super::check::{self, CheckArgs};
-use super::ci::check::{CheckCiArgs, CheckKind};
 use super::ci::{self, CiArgs, CiCommand};
 use super::dev::{self, DevArgs};
-use super::diff::{self, DiffArgs};
+use super::diagnostics::{CheckArgs, CheckKind, InspectArgs};
 use super::docs::{self, DocsArgs};
 use super::doctor::{self, DoctorArgs};
 use super::ferris::{self, FerrisArgs};
 use super::info::{self, InfoArgs};
 use super::init::{self, InitArgs};
 use super::list::{self, ListArgs};
-use super::outdated::{self, OutdatedArgs};
-use super::remove::{self, RemoveArgs};
 use super::search::{self, SearchArgs};
-use super::update::{self, UpdateArgs};
 use super::upgrade::{self, UpgradeArgs};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -40,15 +35,10 @@ enum MenuAction {
     Info,
     Add,
     Catalog,
-    Check,
-    Diff,
     Docs,
     Doctor,
     Init,
     List,
-    Outdated,
-    Remove,
-    Update,
     Upgrade,
     DevelopmentAndCi,
     Ferris,
@@ -56,20 +46,15 @@ enum MenuAction {
 }
 
 impl MenuAction {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 12] = [
         Self::Search,
         Self::Info,
         Self::Add,
         Self::Catalog,
-        Self::Check,
-        Self::Diff,
         Self::Docs,
         Self::Doctor,
         Self::Init,
         Self::List,
-        Self::Outdated,
-        Self::Remove,
-        Self::Update,
         Self::Upgrade,
         Self::DevelopmentAndCi,
         Self::Ferris,
@@ -82,16 +67,11 @@ impl MenuAction {
             Self::Info => "Show crate or primitive info",
             Self::Add => "Add a RustUse crate",
             Self::Catalog => "Manage the RustUse catalog",
-            Self::Check => "Check a RustUse repository",
-            Self::Diff => "Diff a RustUse repository",
             Self::Docs => "Show RustUse documentation",
-            Self::Doctor => "Run doctor checks",
+            Self::Doctor => "Inspect local project configuration",
             Self::Init => "Initialize RustUse tracking",
-            Self::List => "List RustUse entries",
-            Self::Outdated => "Check for outdated RustUse dependencies",
-            Self::Remove => "Remove a RustUse dependency",
-            Self::Update => "Update RustUse dependencies",
-            Self::Upgrade => "Upgrade a RustUse repository",
+            Self::List => "List tracked entries or the built-in catalog",
+            Self::Upgrade => "Upgrade the installed RustUse CLI",
             Self::DevelopmentAndCi => "Development and CI tools",
             Self::Ferris => "Ask Ferris",
             Self::Exit => "Exit",
@@ -122,8 +102,8 @@ impl CatalogAction {
     const fn label(self) -> &'static str {
         match self {
             Self::Discover => "Discover local catalog entries",
-            Self::Generate => "Generate catalog artifacts",
-            Self::Check => "Check catalog consistency",
+            Self::Generate => "Generate a Markdown list of local packages",
+            Self::Check => "Check local catalog package names",
             Self::Info => "Show a catalog entry",
             Self::Search => "Search catalog entries",
             Self::Back => "Back",
@@ -169,41 +149,13 @@ impl ToolAction {
     }
 }
 
-pub(crate) fn run(output: Output, non_interactive: bool, yes: bool) -> Result<()> {
-    validate_interactive_mode(
-        non_interactive,
-        yes,
-        output.is_json(),
-        std::io::stdin().is_terminal(),
+pub(crate) fn run(output: Output, interaction: Interaction) -> Result<()> {
+    output.result(
+        "rustuse",
+        interaction.require("rustuse", "a command", "See --help"),
     )?;
-
     let action = prompt_menu_action()?;
     run_action(action, output)
-}
-
-fn validate_interactive_mode(
-    non_interactive: bool,
-    yes: bool,
-    json: bool,
-    stdin_is_terminal: bool,
-) -> Result<()> {
-    if non_interactive {
-        bail!("a command is required when running non-interactively; try `rustuse --help`");
-    }
-
-    if yes {
-        bail!("a command is required when using `--yes`; try `rustuse --help`");
-    }
-
-    if json {
-        bail!("a command is required when using `--json`; try `rustuse --help`");
-    }
-
-    if !stdin_is_terminal {
-        bail!("a command is required when running non-interactively; try `rustuse --help`");
-    }
-
-    Ok(())
 }
 
 fn prompt_menu_action() -> Result<MenuAction> {
@@ -220,18 +172,13 @@ fn run_action(action: MenuAction, output: Output) -> Result<()> {
         MenuAction::Info => run_info(output),
         MenuAction::Add => run_add(output),
         MenuAction::Catalog => run_catalog(output),
-        MenuAction::Check => run_check(output),
-        MenuAction::Diff => run_diff(output),
         MenuAction::Docs => run_docs(output),
         MenuAction::Doctor => run_doctor(output),
         MenuAction::Init => run_init(output),
         MenuAction::List => run_list(output),
-        MenuAction::Outdated => run_outdated(output),
-        MenuAction::Remove => run_remove(output),
-        MenuAction::Update => run_update(output),
         MenuAction::Upgrade => run_upgrade(output),
         MenuAction::DevelopmentAndCi => run_development_and_ci(output),
-        MenuAction::Ferris => ferris::run(FerrisArgs {}, output),
+        MenuAction::Ferris => ferris::run(FerrisArgs::default(), output),
         MenuAction::Exit => Ok(()),
     }
 }
@@ -282,7 +229,7 @@ fn run_catalog(output: Output) -> Result<()> {
         CatalogAction::Generate => CatalogCommand::Generate(CatalogGenerateArgs {
             path: prompt_path("RustUse root path", ".")?,
             output: prompt_optional_path(
-                "Output file or directory; leave blank to print the generated catalog",
+                "Markdown file to write or overwrite (leave blank to print)",
             )?,
         }),
         CatalogAction::Check => CatalogCommand::Check(CatalogPathArgs {
@@ -299,24 +246,6 @@ fn run_catalog(output: Output) -> Result<()> {
     };
 
     catalog::run(CatalogArgs { command }, output)
-}
-
-fn run_check(output: Output) -> Result<()> {
-    check::run(
-        CheckArgs {
-            path: prompt_path("Repository to check", ".")?,
-        },
-        output,
-    )
-}
-
-fn run_diff(output: Output) -> Result<()> {
-    diff::run(
-        DiffArgs {
-            path: prompt_path("Repository to diff", ".")?,
-        },
-        output,
-    )
 }
 
 fn run_docs(output: Output) -> Result<()> {
@@ -361,14 +290,13 @@ fn run_doctor(output: Output) -> Result<()> {
 
 fn run_init(output: Output) -> Result<()> {
     let path = prompt_path("Directory to initialize", ".")?;
-    let cargo_first = prompt_confirm("Prefer Cargo-mode defaults?", true)?;
     let dry_run = prompt_confirm("Preview without writing files?", true)?;
     let force = !dry_run && prompt_confirm("Overwrite an existing rustuse.toml?", false)?;
 
     init::run(
         InitArgs {
             path,
-            cargo_first,
+            cargo_first: true,
             dry_run,
             force,
         },
@@ -386,38 +314,10 @@ fn run_list(output: Output) -> Result<()> {
     )
 }
 
-fn run_outdated(output: Output) -> Result<()> {
-    outdated::run(
-        OutdatedArgs {
-            path: prompt_path("Repository to inspect", ".")?,
-        },
-        output,
-    )
-}
-
-fn run_remove(output: Output) -> Result<()> {
-    let path = prompt_path("Repository to remove from", ".")?;
-
-    if !prompt_confirm("Continue with removal?", false)? {
-        return Ok(());
-    }
-
-    remove::run(RemoveArgs { path }, output)
-}
-
-fn run_update(output: Output) -> Result<()> {
-    update::run(
-        UpdateArgs {
-            path: prompt_path("Repository to update", ".")?,
-        },
-        output,
-    )
-}
-
 fn run_upgrade(output: Output) -> Result<()> {
     upgrade::run(
         UpgradeArgs {
-            dry_run: prompt_confirm("Preview the upgrade command?", false)?,
+            dry_run: prompt_confirm("Preview the CLI upgrade without installing?", true)?,
         },
         output,
     )
@@ -433,7 +333,9 @@ fn run_development_and_ci(output: Output) -> Result<()> {
     )?;
 
     match actions[selected] {
-        ToolAction::Development => dev::run(DevArgs { command: None }, output, false, false),
+        ToolAction::Development => {
+            dev::run(DevArgs { command: None }, output, Interaction::Terminal)
+        },
         ToolAction::Ci => run_ci(output),
         ToolAction::Back => Ok(()),
     }
@@ -442,8 +344,8 @@ fn run_development_and_ci(output: Output) -> Result<()> {
 fn run_ci(output: Output) -> Result<()> {
     ci::run(
         CiArgs {
-            command: CiCommand::Check(CheckCiArgs {
-                path: prompt_path("Path to validate", ".")?,
+            command: CiCommand::Check(CheckArgs {
+                target: InspectArgs::new(prompt_path("Path to validate", ".")?),
                 kind: CheckKind::Auto,
                 deny_warnings: prompt_confirm("Fail when warnings are found?", false)?,
             }),
@@ -530,7 +432,43 @@ fn prompt_select(prompt: &str, items: &[&str], default: usize) -> Result<usize> 
 mod tests {
     use std::collections::HashSet;
 
-    use super::{CatalogAction, DocsKind, MenuAction, ToolAction, validate_interactive_mode};
+    use super::{CatalogAction, DocsKind, Interaction, MenuAction, Output, ToolAction};
+
+    fn validate_interactive_mode(
+        non_interactive: bool,
+        yes: bool,
+        json: bool,
+        terminal: bool,
+    ) -> anyhow::Result<()> {
+        Interaction::resolve(
+            non_interactive,
+            yes,
+            Output::new(json, false, false),
+            terminal,
+        )
+        .require("rustuse", "a command", "See --help")
+    }
+
+    #[test]
+    fn guided_menu_offers_only_available_actions() {
+        assert_eq!(
+            MenuAction::ALL,
+            [
+                MenuAction::Search,
+                MenuAction::Info,
+                MenuAction::Add,
+                MenuAction::Catalog,
+                MenuAction::Docs,
+                MenuAction::Doctor,
+                MenuAction::Init,
+                MenuAction::List,
+                MenuAction::Upgrade,
+                MenuAction::DevelopmentAndCi,
+                MenuAction::Ferris,
+                MenuAction::Exit,
+            ]
+        );
+    }
 
     #[test]
     fn menu_labels_are_non_empty_and_unique() {

@@ -47,7 +47,7 @@ impl std::fmt::Display for FacadeStatus {
 pub(crate) struct FacadeInfo {
     pub(crate) root: PathBuf,
     pub(crate) name: String,
-    pub(crate) git_dir: PathBuf,
+    has_git: bool,
     pub(crate) manifest_path: PathBuf,
     pub(crate) crates_dir: PathBuf,
     pub(crate) crate_manifest_paths: Vec<PathBuf>,
@@ -62,7 +62,7 @@ impl FacadeInfo {
         let root = root.into();
 
         Self {
-            git_dir: root.join(".git"),
+            has_git: crate::rustuse::adapter::git::has_git_metadata(&root),
             manifest_path: root.join("Cargo.toml"),
             crates_dir: root.join("crates"),
             root,
@@ -72,7 +72,7 @@ impl FacadeInfo {
     }
 
     pub(crate) fn has_git(&self) -> bool {
-        self.git_dir.is_dir()
+        self.has_git
     }
 
     pub(crate) fn has_manifest(&self) -> bool {
@@ -89,10 +89,6 @@ impl FacadeInfo {
 
     pub(crate) fn has_child_crates(&self) -> bool {
         self.crate_count() > 0
-    }
-
-    pub(crate) fn status(&self) -> &'static str {
-        self.facade_status().as_str()
     }
 
     pub(crate) fn facade_status(&self) -> FacadeStatus {
@@ -134,15 +130,15 @@ pub(crate) struct FacadeCrateInfo {
 
 impl FacadeCrateInfo {
     pub(crate) fn from_manifest(facade: &FacadeInfo, manifest_path: &Path) -> Self {
-        let root = manifest_path.parent().unwrap_or(&facade.root).to_path_buf();
+        let crate_root = manifest_path.parent().unwrap_or(&facade.root).to_path_buf();
 
-        let name = root
+        let name = crate_root
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("<unknown>")
             .to_owned();
 
-        let kind = if name == facade.name {
+        let kind = if manifest_path == facade.manifest_path {
             FacadeCrateKind::Facade
         } else {
             FacadeCrateKind::Child
@@ -151,9 +147,9 @@ impl FacadeCrateInfo {
         Self {
             kind,
             name,
-            readme_path: root.join("README.md"),
-            lib_path: root.join("src/lib.rs"),
-            prelude_path: root.join("src/prelude.rs"),
+            readme_path: crate_root.join("README.md"),
+            lib_path: crate_root.join("src/lib.rs"),
+            prelude_path: crate_root.join("src/prelude.rs"),
             manifest_path: manifest_path.to_path_buf(),
         }
     }
@@ -226,5 +222,25 @@ impl FacadeCrateKind {
 impl std::fmt::Display for FacadeCrateKind {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{FacadeCrateInfo, FacadeCrateKind, FacadeInfo};
+
+    #[test]
+    fn same_named_manifest_beneath_crates_remains_a_child() {
+        let root = PathBuf::from("use-robotics");
+        let child_manifest = root.join("crates/use-robotics/Cargo.toml");
+        let facade = FacadeInfo::new(&root, "use-robotics", vec![child_manifest.clone()]);
+
+        let crate_info = FacadeCrateInfo::from_manifest(&facade, &child_manifest);
+
+        assert_eq!(crate_info.kind, FacadeCrateKind::Child);
+        assert_eq!(crate_info.name, "use-robotics");
+        assert_eq!(crate_info.manifest_path, child_manifest);
     }
 }

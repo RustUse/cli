@@ -5,7 +5,7 @@ use clap::{Args, Subcommand};
 
 use crate::output::Output;
 
-pub mod check;
+use super::diagnostics::{self, CheckArgs};
 
 #[derive(Debug, Args)]
 pub struct CiArgs {
@@ -16,11 +16,11 @@ pub struct CiArgs {
 #[derive(Debug, Subcommand)]
 pub enum CiCommand {
     /// Check a RustUse facade repository for rule violations.
-    Check(check::CheckCiArgs),
+    Check(CheckArgs),
 }
 
 pub fn run(args: CiArgs, output: Output) -> Result<()> {
     match args.command {
-        CiCommand::Check(args) => check::run(args, output),
+        CiCommand::Check(args) => diagnostics::check("ci check", args, output),
     }
 }

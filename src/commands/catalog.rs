@@ -1,11 +1,15 @@
 //! Searches, inspects, generates, and validates the RustUse crate catalog.
 
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use clap::{Args, Subcommand};
+use serde::Serialize;
 
-use crate::{output::Output, rustuse::catalog};
+use crate::{
+    output::Output,
+    rustuse::{catalog, report::markdown::write_markdown},
+};
 
 #[derive(Debug, Args)]
 #[command(arg_required_else_help = true)]
@@ -19,16 +23,16 @@ pub enum CatalogCommand {
     /// Discover catalog entries from local repositories.
     Discover(CatalogPathArgs),
 
-    /// Generate catalog artifacts.
+    /// Generate a sorted Markdown list of local use-* packages.
     Generate(CatalogGenerateArgs),
 
-    /// Check catalog consistency.
+    /// Read local manifests and check for duplicate use-* package names.
     Check(CatalogPathArgs),
 
-    /// Print one catalog entry.
+    /// Print one entry from the built-in catalog.
     Info(CatalogInfoArgs),
 
-    /// Search catalog entries.
+    /// Search the built-in catalog.
     Search(CatalogSearchArgs),
 }
 
@@ -45,7 +49,7 @@ pub struct CatalogGenerateArgs {
     #[arg(default_value = ".", value_name = "PATH")]
     pub path: PathBuf,
 
-    /// Optional output file or directory.
+    /// Write or overwrite this Markdown file instead of printing the list.
     #[arg(long, value_name = "PATH")]
     pub output: Option<PathBuf>,
 }
@@ -68,162 +72,296 @@ pub struct CatalogSearchArgs {
     pub limit: usize,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CatalogStatus {
+    Ok,
+    Empty,
+    Missing,
+    Generated,
+    Written,
+}
+
+#[derive(Debug, Serialize)]
+struct DiscoverResponse {
+    command: &'static str,
+    status: CatalogStatus,
+    root: PathBuf,
+    returned: usize,
+    entries: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct GenerateResponse {
+    command: &'static str,
+    status: CatalogStatus,
+    root: PathBuf,
+    output: Option<PathBuf>,
+    generated: usize,
+    entries: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct CheckResponse {
+    command: &'static str,
+    status: CatalogStatus,
+    root: PathBuf,
+    checked: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct InfoResponse {
+    command: &'static str,
+    status: CatalogStatus,
+    query: String,
+    entry: Option<CatalogEntry>,
+}
+
+#[derive(Debug, Serialize)]
+struct SearchResponse {
+    command: &'static str,
+    status: CatalogStatus,
+    query: String,
+    total_entries: usize,
+    total_matches: usize,
+    returned: usize,
+    truncated: bool,
+    results: Vec<CatalogEntry>,
+}
+
+#[derive(Debug, Serialize)]
+struct CatalogEntry {
+    name: String,
+    kind: String,
+    facade: String,
+    docs_url: String,
+}
+
 pub fn run(args: CatalogArgs, output: Output) -> Result<()> {
     match args.command {
-        CatalogCommand::Discover(args) => discover(args, output),
-        CatalogCommand::Generate(args) => generate(args, output),
-        CatalogCommand::Check(args) => check(args, output),
-        CatalogCommand::Info(args) => run_info(args, output),
-        CatalogCommand::Search(args) => run_search(args, output),
+        CatalogCommand::Discover(args) => discover(args, &output),
+        CatalogCommand::Generate(args) => generate(args, &output),
+        CatalogCommand::Check(args) => check(args, &output),
+        CatalogCommand::Info(args) => run_info(args, &output),
+        CatalogCommand::Search(args) => run_search(args, &output),
     }
 }
 
-fn discover(args: CatalogPathArgs, output: Output) -> Result<()> {
-    let mut entries = discover_entries(&args.path)?;
-    entries.sort();
-    if entries.is_empty() {
-        output.record(
-            "catalog discover",
-            "empty",
-            "No local use-* Cargo packages found.",
-        );
-    } else {
-        for entry in entries {
-            output.record("catalog discover", "entry", &entry);
-        }
+fn discover(args: CatalogPathArgs, output: &Output) -> Result<()> {
+    let entries = output.result("catalog discover", catalog::local::discover(&args.path))?;
+
+    let response = DiscoverResponse {
+        command: "catalog discover",
+        status: if entries.is_empty() {
+            CatalogStatus::Empty
+        } else {
+            CatalogStatus::Ok
+        },
+        root: args.path,
+        returned: entries.len(),
+        entries,
+    };
+
+    render_discover(output, &response)
+}
+
+fn render_discover(output: &Output, response: &DiscoverResponse) -> Result<()> {
+    if output.is_json() {
+        return output.json(response);
     }
+
+    if response.entries.is_empty() {
+        return output.line("No local use-* Cargo packages found.");
+    }
+
+    for entry in &response.entries {
+        output.line(entry)?;
+    }
+
     Ok(())
 }
 
-fn generate(args: CatalogGenerateArgs, output: Output) -> Result<()> {
-    let mut entries = discover_entries(&args.path)?;
-    entries.sort();
+fn generate(args: CatalogGenerateArgs, output: &Output) -> Result<()> {
+    let entries = output.result("catalog generate", catalog::local::discover(&args.path))?;
+
     let contents = entries
         .iter()
         .map(|entry| format!("- {entry}\n"))
         .collect::<String>();
-    if let Some(path) = args.output {
-        fs::write(&path, &contents)
-            .with_context(|| format!("failed to write `{}`", path.display()))?;
-        output.record("catalog generate", "written", &path.display().to_string());
-    } else if output.is_json() {
-        output.record("catalog generate", "generated", &contents);
+
+    let status = if let Some(path) = &args.output {
+        output.result("catalog generate", write_markdown(path, &contents, false))?;
+
+        CatalogStatus::Written
     } else {
-        output.line(contents.trim_end());
-    }
-    Ok(())
-}
-
-fn check(args: CatalogPathArgs, output: Output) -> Result<()> {
-    let entries = discover_entries(&args.path)?;
-    let mut sorted = entries.clone();
-    sorted.sort();
-    if entries != sorted {
-        bail!("local catalog entries are not deterministic");
-    }
-    output.record(
-        "catalog check",
-        "ok",
-        &format!("checked {} local use-* Cargo package(s)", entries.len()),
-    );
-    Ok(())
-}
-
-fn discover_entries(path: &std::path::Path) -> Result<Vec<String>> {
-    let mut entries = Vec::new();
-    for entry in
-        fs::read_dir(path).with_context(|| format!("failed to read `{}`", path.display()))?
-    {
-        let entry = entry.with_context(|| format!("failed to inspect `{}`", path.display()))?;
-        let child = entry.path();
-        let manifest_path = child.join("Cargo.toml");
-        if !child.is_dir() || !manifest_path.is_file() {
-            continue;
-        }
-        let raw = fs::read_to_string(&manifest_path)
-            .with_context(|| format!("failed to read `{}`", manifest_path.display()))?;
-        let manifest: toml::Value = toml::from_str(&raw)
-            .with_context(|| format!("failed to parse `{}`", manifest_path.display()))?;
-        let Some(name) = manifest
-            .get("package")
-            .and_then(toml::Value::as_table)
-            .and_then(|package| package.get("name"))
-            .and_then(toml::Value::as_str)
-        else {
-            continue;
-        };
-        if name.starts_with("use-") {
-            entries.push(name.to_owned());
-        }
-    }
-    Ok(entries)
-}
-
-fn run_info(args: CatalogInfoArgs, output: Output) -> Result<()> {
-    let Some(entry) = catalog::find_by_name(&args.name) else {
-        let message = format!("No RustUse entry found for `{}`.", args.name);
-        output.record("catalog info", "missing", &message);
-        return Ok(());
+        CatalogStatus::Generated
     };
 
-    if output.is_json() {
-        output.record(
-            "catalog info",
-            "entry",
-            &format!(
-                "name={}, kind={}, set={}, docs={}",
-                entry.name, entry.kind, entry.set, entry.docs_url
-            ),
-        );
-        return Ok(());
-    }
+    let response = GenerateResponse {
+        command: "catalog generate",
+        status,
+        root: args.path,
+        output: args.output,
+        generated: entries.len(),
+        entries,
+    };
 
-    output.line(&entry.name);
-    output.line(format!("kind: {}", entry.kind));
-    output.line(format!("set: {}", entry.set));
-    output.line(format!("docs: {}", entry.docs_url));
-    Ok(())
+    render_generate(output, &response)
 }
 
-fn run_search(args: CatalogSearchArgs, output: Output) -> Result<()> {
-    let total_entries = catalog::all_entries().len();
-    let matches = catalog::search(&args.query);
-    let limited_matches: Vec<_> = matches.into_iter().take(args.limit).collect();
-
-    if limited_matches.is_empty() {
-        let message = format!("No RustUse entries matched `{}`.", args.query);
-        output.record("catalog search", "empty", &message);
-        return Ok(());
-    }
-
+fn render_generate(output: &Output, response: &GenerateResponse) -> Result<()> {
     if output.is_json() {
-        for entry in limited_matches {
-            let message = format!(
-                "name={}, kind={}, set={}, docs={}",
-                entry.name, entry.kind, entry.set, entry.docs_url
-            );
-            output.record("catalog search", "match", &message);
-        }
-        return Ok(());
+        return output.json(response);
     }
 
-    output.detail(format!("Searched {total_entries} RustUse entries."));
-    output.line(format!(
-        "Found {} RustUse entr{}:",
-        limited_matches.len(),
-        plural_y(limited_matches.len())
-    ));
-
-    for entry in limited_matches {
-        output.line(format!(
-            "- {} ({}, {}) - {}",
-            entry.name, entry.kind, entry.set, entry.docs_url
+    if let Some(path) = &response.output {
+        return output.line(format!(
+            "Wrote {} catalog {} to `{}`.",
+            response.generated,
+            entry_label(response.generated),
+            path.display()
         ));
     }
 
+    if response.entries.is_empty() {
+        return output.line("No local use-* Cargo packages found.");
+    }
+
+    for entry in &response.entries {
+        output.line(format!("- {entry}"))?;
+    }
+
     Ok(())
 }
 
-fn plural_y(count: usize) -> &'static str {
-    if count == 1 { "y" } else { "ies" }
+fn check(args: CatalogPathArgs, output: &Output) -> Result<()> {
+    let checked = output.result("catalog check", catalog::local::check(&args.path))?;
+
+    let response = CheckResponse {
+        command: "catalog check",
+        status: CatalogStatus::Ok,
+        root: args.path,
+        checked,
+    };
+
+    if output.is_json() {
+        return output.json(&response);
+    }
+
+    output.line(format!(
+        "Checked {} local use-* Cargo {}.",
+        response.checked,
+        package_label(response.checked)
+    ))
+}
+
+fn run_info(args: CatalogInfoArgs, output: &Output) -> Result<()> {
+    let entry = catalog::find_by_name(&args.name).map(|entry| CatalogEntry {
+        name: entry.name.to_string(),
+        kind: entry.kind.to_string(),
+        facade: entry.set.to_string(),
+        docs_url: entry.docs_url.to_string(),
+    });
+
+    let response = InfoResponse {
+        command: "catalog info",
+        status: if entry.is_some() {
+            CatalogStatus::Ok
+        } else {
+            CatalogStatus::Missing
+        },
+        query: args.name,
+        entry,
+    };
+
+    render_info(output, &response)
+}
+
+fn render_info(output: &Output, response: &InfoResponse) -> Result<()> {
+    if output.is_json() {
+        return output.json(response);
+    }
+
+    let Some(entry) = &response.entry else {
+        return output.line(format!("No RustUse entry found for `{}`.", response.query));
+    };
+
+    output.line(&entry.name)?;
+    output.line(format!("kind: {}", entry.kind))?;
+    output.line(format!("facade: {}", entry.facade))?;
+    output.line(format!("docs: {}", entry.docs_url))
+}
+
+fn run_search(args: CatalogSearchArgs, output: &Output) -> Result<()> {
+    let total_entries = catalog::all_entries().len();
+    let matches = catalog::search(&args.query);
+    let total_matches = matches.len();
+
+    let results: Vec<_> = matches
+        .into_iter()
+        .take(args.limit)
+        .map(|entry| CatalogEntry {
+            name: entry.name.to_string(),
+            kind: entry.kind.to_string(),
+            facade: entry.set.to_string(),
+            docs_url: entry.docs_url.to_string(),
+        })
+        .collect();
+
+    let returned = results.len();
+
+    let response = SearchResponse {
+        command: "catalog search",
+        status: if results.is_empty() {
+            CatalogStatus::Empty
+        } else {
+            CatalogStatus::Ok
+        },
+        query: args.query,
+        total_entries,
+        total_matches,
+        returned,
+        truncated: total_matches > returned,
+        results,
+    };
+
+    render_search(output, &response)
+}
+
+fn render_search(output: &Output, response: &SearchResponse) -> Result<()> {
+    if output.is_json() {
+        return output.json(response);
+    }
+
+    if response.results.is_empty() {
+        return output.line(format!("No RustUse entries matched `{}`.", response.query));
+    }
+
+    output.detail(format!(
+        "Searched {} RustUse entries.",
+        response.total_entries
+    ))?;
+
+    output.line(format!(
+        "Found {} RustUse {}:",
+        response.returned,
+        entry_label(response.returned)
+    ))?;
+
+    for entry in &response.results {
+        output.line(format!(
+            "- {} ({}, {}) - {}",
+            entry.name, entry.kind, entry.facade, entry.docs_url
+        ))?;
+    }
+
+    Ok(())
+}
+
+const fn entry_label(count: usize) -> &'static str {
+    if count == 1 { "entry" } else { "entries" }
+}
+
+const fn package_label(count: usize) -> &'static str {
+    if count == 1 { "package" } else { "packages" }
 }

@@ -2,8 +2,7 @@ name: CI
 
 on:
   pull_request:
-    branches:
-      - main
+    branches: [main]
   merge_group:
   workflow_dispatch:
 
@@ -14,26 +13,17 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  validate:
-    name: Validate ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: ubuntu-24.04
-            os: ubuntu-24.04
-
-          - name: windows-2025
-            os: windows-2025
-
-          - name: macos-15-arm64
-            os: macos-15
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
+  # Separate jobs let the required check detect a single cancelled runner.
+  linux:
+    name: Validate ubuntu-24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps: &validation
+      - &checkout
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Show Rust toolchain
         run: rustup show
@@ -44,34 +34,99 @@ jobs:
       - name: Format check
         run: cargo fmt --all -- --check
 
+      - name: Check
+        run: cargo check --workspace --all-targets --all-features --locked
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
       - name: Test
         run: cargo test --workspace --all-targets --all-features --locked
 
+      - name: Documentation
+        if: runner.os == 'Linux'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --all-features --no-deps --locked
+
       - name: Build
         run: cargo build --workspace --all-targets --all-features --release --locked
 
-  required:
-    name: CI Required
-    runs-on: ubuntu-24.04
-    needs:
-      - validate
-    if: always()
-
-    steps:
-      - name: Check required jobs
+      - name: Verify native binary archive
         shell: bash
         run: |
-          if [[ "${{ contains(needs.*.result, 'failure') }}" == "true" ]]; then
-            echo "One or more required jobs failed."
-            exit 1
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python .github/scripts/release.py smoke
+          else
+            python3 .github/scripts/release.py smoke
           fi
 
-          if [[ "${{ contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
-            echo "One or more required jobs were cancelled."
-            exit 1
-          fi
+      - name: Test packaging safeguards and the unpacked crate
+        if: runner.os == 'Linux'
+        run: |
+          python3 -B -m unittest discover -s .github/scripts
+          python3 .github/scripts/verify_package.py
 
-          echo "All required jobs passed."
+  windows:
+    name: Validate windows-2025
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps: *validation
+
+  windows_gnu:
+    name: Validate Windows GNU with PowerShell 5.1
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - name: Test with the repository Rust version on Windows GNU
+        shell: powershell
+        run: |
+          if ($PSVersionTable.PSVersion.ToString(2) -ne '5.1') { throw 'Expected Windows PowerShell 5.1' }
+          $version = (rustc --version).Split(' ')[1]
+          $toolchain = "${version}-x86_64-pc-windows-gnu"
+          rustup toolchain install $toolchain --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'GNU toolchain installation failed' }
+          $env:RUSTUP_TOOLCHAIN = $toolchain
+          rustc -vV
+          cargo test --workspace --all-targets --all-features --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Windows GNU tests failed' }
+
+          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;$env:PATH"
+          $fleet = Join-Path $env:RUNNER_TEMP 'Test fleet'
+          $root = Join-Path $fleet 'use-quant'
+          $fixture = 'tests\fixtures\facade-manifest\canonical-use-quant'
+          New-Item -ItemType Directory -Path "$root\crates\use-math" -Force | Out-Null
+          Copy-Item "$fixture\Cargo.toml.fixture" "$root\Cargo.toml"
+          Copy-Item "$fixture\crates\use-math\Cargo.toml.fixture" "$root\crates\use-math\Cargo.toml"
+          $report = Join-Path $fleet 'reports\fleet health.md'
+          $json = cargo rustuse --json dev report $fleet --fleet --output $report
+          if ($LASTEXITCODE -ne 0) { throw 'Fleet report failed' }
+          $result = $json | ConvertFrom-Json
+          if ($result.facades -ne 1 -or $result.child_crates -ne 1 -or $result.manifests -ne 2 -or
+              !(Test-Path -LiteralPath $report -PathType Leaf)) { throw 'Unexpected fleet report' }
+
+  macos:
+    name: Validate macos-15-arm64
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps: *validation
+
+  required:
+    # Exact status context required by the main-protection ruleset.
+    name: ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs: [linux, windows, windows_gnu, macos]
+    if: always()
+    steps:
+      - name: Require success from every platform
+        shell: bash
+        env:
+          LINUX: ${{ needs.linux.result }}
+          WINDOWS: ${{ needs.windows.result }}
+          WINDOWS_GNU: ${{ needs.windows_gnu.result }}
+          MACOS: ${{ needs.macos.result }}
+        run: |
+          echo "Linux=$LINUX Windows=$WINDOWS Windows-GNU=$WINDOWS_GNU macOS=$MACOS"
+          [[ "$LINUX" == success && "$WINDOWS" == success && "$WINDOWS_GNU" == success && "$MACOS" == success ]]

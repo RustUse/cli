@@ -1,4 +1,5 @@
 use std::fmt;
+use std::str::FromStr;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) enum FacadeIssueBucket {
@@ -9,6 +10,7 @@ pub(crate) enum FacadeIssueBucket {
     RepositoryShape,
     ToolingSurface,
     ReleaseSurface,
+    ManagedFiles,
 }
 
 impl FacadeIssueBucket {
@@ -21,6 +23,25 @@ impl FacadeIssueBucket {
             Self::RepositoryShape => "Repository shape",
             Self::ToolingSurface => "Tooling surface",
             Self::ReleaseSurface => "Release surface",
+            Self::ManagedFiles => "Managed files",
+        }
+    }
+}
+
+impl FromStr for FacadeIssueBucket {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "workspace-shape" => Ok(Self::WorkspaceShape),
+            "facade-wiring" => Ok(Self::FacadeWiring),
+            "package-shape" => Ok(Self::PackageShape),
+            "category-metadata" => Ok(Self::CategoryMetadata),
+            "repository-shape" => Ok(Self::RepositoryShape),
+            "tooling-surface" => Ok(Self::ToolingSurface),
+            "release-surface" => Ok(Self::ReleaseSurface),
+            "managed-files" => Ok(Self::ManagedFiles),
+            _ => Err(format!("unknown facade issue bucket: {value}")),
         }
     }
 }
@@ -56,6 +77,15 @@ macro_rules! define_facade_issue_codes {
                 }
             }
 
+            pub(crate) fn from_id(id: &str) -> Option<Self> {
+                match id {
+                    $(
+                        $id => Some(Self::$variant),
+                    )+
+                    _ => None,
+                }
+            }
+
             pub(crate) const fn bucket(self) -> FacadeIssueBucket {
                 match self {
                     $(
@@ -81,6 +111,18 @@ macro_rules! define_facade_issue_codes {
 }
 
 define_facade_issue_codes! {
+    MissingManagedFile => {
+        id: "missing-managed-file",
+        bucket: ManagedFiles,
+    };
+    ReadManagedFile => {
+        id: "read-managed-file",
+        bucket: ManagedFiles,
+    };
+    InvalidManagedFile => {
+        id: "invalid-managed-file",
+        bucket: ManagedFiles,
+    };
     MissingStandardWorkspaceMember => {
         id: "missing-standard-workspace-member",
         bucket: WorkspaceShape,
@@ -99,6 +141,14 @@ define_facade_issue_codes! {
     };
     InvalidWorkspaceMembers => {
         id: "invalid-workspace-members",
+        bucket: WorkspaceShape,
+    };
+    MissingWorkspaceDefaultMembers => {
+        id: "missing-workspace-default-members",
+        bucket: WorkspaceShape,
+    };
+    InvalidWorkspaceDefaultMembers => {
+        id: "invalid-workspace-default-members",
         bucket: WorkspaceShape,
     };
     MissingWorkspaceResolver => {
@@ -239,6 +289,10 @@ define_facade_issue_codes! {
         id: "missing-lints-workspace",
         bucket: PackageShape,
     };
+    InvalidLintsWorkspace => {
+        id: "invalid-lints-workspace",
+        bucket: PackageShape,
+    };
     PackageNameDirectoryMismatch => {
         id: "package-name-directory-mismatch",
         bucket: PackageShape,
@@ -249,6 +303,10 @@ define_facade_issue_codes! {
     };
     InvalidChildPackageName => {
         id: "invalid-child-package-name",
+        bucket: PackageShape,
+    };
+    FacadeChildNameCollision => {
+        id: "facade-child-name-collision",
         bucket: PackageShape,
     };
     MissingCrateLib => {
@@ -293,10 +351,6 @@ define_facade_issue_codes! {
         bucket: CategoryMetadata,
     };
 
-    NestedFacadePackage => {
-        id: "nested-facade-package",
-        bucket: RepositoryShape,
-    };
     MissingGitRepository => {
         id: "missing-git-repository",
         bucket: RepositoryShape,
@@ -344,63 +398,81 @@ define_facade_issue_codes! {
         bucket: ReleaseSurface,
     };
 
-    MissingWorkspaceManifest => {
-    id: "missing-workspace-manifest",
-    bucket: WorkspaceShape,
-};
+    ReadManifest => {
+        id: "read-manifest",
+        bucket: PackageShape,
+    };
+    ParseManifest => {
+        id: "parse-manifest",
+        bucket: PackageShape,
+    };
+    InvalidManifest => {
+        id: "invalid-manifest",
+        bucket: PackageShape,
+    };
 
-ReadManifest => {
-    id: "read-manifest",
-    bucket: PackageShape,
-};
-ParseManifest => {
-    id: "parse-manifest",
-    bucket: PackageShape,
-};
-InvalidManifest => {
-    id: "invalid-manifest",
-    bucket: PackageShape,
-};
+    MissingPackage => {
+        id: "missing-package",
+        bucket: PackageShape,
+    };
+    MissingPackageField => {
+        id: "missing-package-field",
+        bucket: PackageShape,
+    };
+    InvalidPackageName => {
+        id: "invalid-package-name",
+        bucket: PackageShape,
+    };
+    InvalidPackageVersion => {
+        id: "invalid-package-version",
+        bucket: PackageShape,
+    };
+    InvalidPackagePublish => {
+        id: "invalid-package-publish",
+        bucket: PackageShape,
+    };
+    MissingPackagePublish => {
+        id: "missing-package-publish",
+        bucket: PackageShape,
+    };
+    MissingPackageInheritedField => {
+        id: "missing-package-inherited-field",
+        bucket: PackageShape,
+    };
+    PackageFieldNotInherited => {
+        id: "package-field-not-inherited",
+        bucket: PackageShape,
+    };
+}
 
-MissingPackage => {
-    id: "missing-package",
-    bucket: PackageShape,
-};
-MissingPackageField => {
-    id: "missing-package-field",
-    bucket: PackageShape,
-};
-InvalidPackageName => {
-    id: "invalid-package-name",
-    bucket: PackageShape,
-};
-InvalidPackageVersion => {
-    id: "invalid-package-version",
-    bucket: PackageShape,
-};
-InvalidPackagePublish => {
-    id: "invalid-package-publish",
-    bucket: PackageShape,
-};
-MissingPackagePublish => {
-    id: "missing-package-publish",
-    bucket: PackageShape,
-};
-MissingPackageInheritedField => {
-    id: "missing-package-inherited-field",
-    bucket: PackageShape,
-};
-PackageFieldNotInherited => {
-    id: "package-field-not-inherited",
-    bucket: PackageShape,
-};
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ParseFacadeIssueCodeError {
+    value: String,
+}
+
+impl fmt::Display for ParseFacadeIssueCodeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "unknown facade issue code: {}", self.value)
+    }
+}
+
+impl std::error::Error for ParseFacadeIssueCodeError {}
+
+impl FromStr for FacadeIssueCode {
+    type Err = ParseFacadeIssueCodeError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::from_id(value).ok_or_else(|| ParseFacadeIssueCodeError {
+            value: value.to_owned(),
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::ALL_FACADE_ISSUE_CODES;
+    use super::{ALL_FACADE_ISSUE_CODES, FacadeIssueBucket};
 
     #[test]
     fn facade_issue_code_ids_are_unique() {
@@ -437,6 +509,24 @@ mod tests {
                 }),
                 "facade issue code is not lowercase kebab-case: {id}"
             );
+        }
+    }
+
+    #[test]
+    fn facade_issue_bucket_ids_parse() {
+        let cases = [
+            ("workspace-shape", FacadeIssueBucket::WorkspaceShape),
+            ("facade-wiring", FacadeIssueBucket::FacadeWiring),
+            ("package-shape", FacadeIssueBucket::PackageShape),
+            ("category-metadata", FacadeIssueBucket::CategoryMetadata),
+            ("repository-shape", FacadeIssueBucket::RepositoryShape),
+            ("tooling-surface", FacadeIssueBucket::ToolingSurface),
+            ("release-surface", FacadeIssueBucket::ReleaseSurface),
+            ("managed-files", FacadeIssueBucket::ManagedFiles),
+        ];
+
+        for (id, expected) in cases {
+            assert_eq!(id.parse(), Ok(expected));
         }
     }
 }
