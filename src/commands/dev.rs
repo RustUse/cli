@@ -6,9 +6,8 @@ use clap::{Args, Subcommand};
 
 use crate::output::Output;
 
-pub mod check;
-pub mod fix;
-pub mod inspect;
+use super::{Interaction, diagnostics};
+
 pub mod interactive;
 pub mod new;
 pub mod repair;
@@ -23,19 +22,19 @@ pub struct DevArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum DevCommands {
-    /// Run checks on one RustUse facade repository.
-    Check(check::DevCheckArgs),
+    /// Validate a facade. Fail on selected errors or denied warnings.
+    Check(diagnostics::CheckArgs),
 
-    /// Fix supported issues in one RustUse facade repository.
-    Fix(fix::DevFixArgs),
+    /// Preview or write selected facade repairs. Equivalent to dev repair.
+    Fix(repair::DevRepairArgs),
 
-    /// Inspect one RustUse facade repository.
-    Inspect(inspect::DevInspectArgs),
+    /// Show facade findings without failing on diagnostic errors.
+    Inspect(diagnostics::InspectArgs),
 
     /// Create a new RustUse facade repository.
     New(new::DevNewArgs),
 
-    /// Repair supported issues in one RustUse facade repository.
+    /// Preview or write selected facade repairs. Equivalent to dev fix.
     Repair(repair::DevRepairArgs),
 
     /// Generate a RustUse development report.
@@ -45,32 +44,44 @@ pub enum DevCommands {
     Setup(setup::DevSetupArgs),
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct DevCommandContext {
-    pub non_interactive: bool,
-    pub yes: bool,
-}
-
-pub fn run(args: DevArgs, output: Output, non_interactive: bool, yes: bool) -> Result<()> {
-    let context = DevCommandContext {
-        non_interactive,
-        yes,
-    };
-
-    match args.command {
-        Some(command) => run_command(command, output, context),
-        None => interactive::run(output, context),
+impl DevCommands {
+    pub(crate) const fn name(&self) -> &'static str {
+        match self {
+            Self::Check(_) => "dev check",
+            Self::Fix(_) => "dev fix",
+            Self::Inspect(_) => "dev inspect",
+            Self::New(_) => "dev new",
+            Self::Repair(_) => "dev repair",
+            Self::Report(_) => "dev report",
+            Self::Setup(_) => "dev setup",
+        }
     }
 }
 
-fn run_command(command: DevCommands, output: Output, context: DevCommandContext) -> Result<()> {
+pub(crate) fn run(args: DevArgs, output: Output, interaction: Interaction) -> Result<()> {
+    let command = match args.command {
+        Some(command) => command,
+        None => {
+            output.result(
+                "dev",
+                interaction.require("rustuse dev", "a dev subcommand", "See --help"),
+            )?;
+            let Some(command) = interactive::prompt_command()? else {
+                return Ok(());
+            };
+            command
+        },
+    };
+
+    let name = command.name();
     match command {
-        DevCommands::Check(args) => check::run(args, output),
-        DevCommands::Fix(args) => fix::run(args, output),
-        DevCommands::Inspect(args) => inspect::run(args, output),
+        DevCommands::Check(args) => diagnostics::check(name, args, output),
+        DevCommands::Fix(args) | DevCommands::Repair(args) => {
+            repair::run(name, args, output, interaction)
+        },
+        DevCommands::Inspect(args) => diagnostics::inspect(name, args, output),
         DevCommands::New(args) => new::run(args, output),
-        DevCommands::Repair(args) => repair::run(args, output),
-        DevCommands::Report(args) => report::run(args, output, context),
+        DevCommands::Report(args) => output.result(name, report::run(args, output)),
         DevCommands::Setup(args) => setup::run(args, output),
     }
 }

@@ -9,7 +9,6 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::output::Output;
 use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
 
 mod apply;
@@ -35,15 +34,18 @@ pub(crate) fn repairable_issues(diagnostics: &FacadeDiagnostics) -> BTreeSet<usi
     eligible().unwrap_or_default()
 }
 
+/// The caller chooses how to present the result after planning or application.
+pub(crate) struct RepairResult {
+    mode: FixMode,
+    plan: model::FacadeFixPlan,
+    summary: FacadeFixSummary,
+}
+
 /// Plans and applies repairs for one RustUse facade repository.
 ///
 /// [`FixMode::DryRun`] calculates and reports changes without writing files.
 /// [`FixMode::Write`] applies the planned changes to the repository.
-pub(crate) fn run(
-    root: &Path,
-    options: FacadeFixOptions,
-    output: Output,
-) -> Result<FacadeFixSummary> {
+pub(crate) fn run(root: &Path, options: FacadeFixOptions) -> Result<RepairResult> {
     let (dir, diagnostics) = guard::inspect(root)?;
     let fix_plan = plan::build_plan(&diagnostics, &options)?;
     if options.mode.writes_files() && !fix_plan.is_empty() {
@@ -51,9 +53,11 @@ pub(crate) fn run(
     }
     let summary = apply::apply_plan(&dir, &fix_plan, options.mode)?;
 
-    render::write_summary(&output, options.mode, &fix_plan, &summary)?;
-
-    Ok(summary)
+    Ok(RepairResult {
+        mode: options.mode,
+        plan: fix_plan,
+        summary,
+    })
 }
 
 #[cfg(test)]

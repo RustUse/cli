@@ -25,13 +25,18 @@ pub(super) fn apply_plan(
         files_inspected: plan.files_inspected,
         files_changed: plan.files_changed(),
         files_unchanged: plan.files_unchanged,
-        files_created: plan.files_created(),
+        files_created: if mode.writes_files() {
+            plan.new_files()
+        } else {
+            0
+        },
         changes: plan
             .changes
             .iter()
             .map(|change| FacadeFixChange {
                 path: change.path.clone(),
-                created: change.created,
+                new_file: change.created,
+                created: mode.writes_files() && change.created,
                 wrote: mode.writes_files(),
             })
             .collect(),
@@ -158,6 +163,9 @@ mod tests {
 
         assert!(!directory.path().join(".clippy.toml").exists());
         assert_eq!(summary.files_written(), 0);
+        assert_eq!(summary.files_created, 0);
+        assert!(summary.changes[0].new_file);
+        assert!(!summary.changes[0].created);
     }
 
     #[test]

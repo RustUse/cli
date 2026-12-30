@@ -3,14 +3,14 @@
 //! The menu collects command arguments and delegates execution to the
 //! corresponding command modules.
 
-use std::io::IsTerminal;
 use std::path::PathBuf;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use dialoguer::{Confirm, Input, Select, theme::ColorfulTheme};
 
 use crate::output::Output;
 
+use super::Interaction;
 use super::NamedCommandArgs;
 use super::add::{self, AddArgs, AddMode};
 use super::catalog::{
@@ -18,9 +18,9 @@ use super::catalog::{
     CatalogSearchArgs,
 };
 use super::check::{self, CheckArgs};
-use super::ci::check::{CheckCiArgs, CheckKind};
 use super::ci::{self, CiArgs, CiCommand};
 use super::dev::{self, DevArgs};
+use super::diagnostics::{CheckArgs as FacadeCheckArgs, CheckKind, InspectArgs};
 use super::diff::{self, DiffArgs};
 use super::docs::{self, DocsArgs};
 use super::doctor::{self, DoctorArgs};
@@ -169,41 +169,13 @@ impl ToolAction {
     }
 }
 
-pub(crate) fn run(output: Output, non_interactive: bool, yes: bool) -> Result<()> {
-    validate_interactive_mode(
-        non_interactive,
-        yes,
-        output.is_json(),
-        std::io::stdin().is_terminal(),
+pub(crate) fn run(output: Output, interaction: Interaction) -> Result<()> {
+    output.result(
+        "rustuse",
+        interaction.require("rustuse", "a command", "See --help"),
     )?;
-
     let action = prompt_menu_action()?;
     run_action(action, output)
-}
-
-fn validate_interactive_mode(
-    non_interactive: bool,
-    yes: bool,
-    json: bool,
-    stdin_is_terminal: bool,
-) -> Result<()> {
-    if non_interactive {
-        bail!("a command is required when running non-interactively; try `rustuse --help`");
-    }
-
-    if yes {
-        bail!("a command is required when using `--yes`; try `rustuse --help`");
-    }
-
-    if json {
-        bail!("a command is required when using `--json`; try `rustuse --help`");
-    }
-
-    if !stdin_is_terminal {
-        bail!("a command is required when running non-interactively; try `rustuse --help`");
-    }
-
-    Ok(())
 }
 
 fn prompt_menu_action() -> Result<MenuAction> {
@@ -433,7 +405,9 @@ fn run_development_and_ci(output: Output) -> Result<()> {
     )?;
 
     match actions[selected] {
-        ToolAction::Development => dev::run(DevArgs { command: None }, output, false, false),
+        ToolAction::Development => {
+            dev::run(DevArgs { command: None }, output, Interaction::Terminal)
+        },
         ToolAction::Ci => run_ci(output),
         ToolAction::Back => Ok(()),
     }
@@ -442,11 +416,10 @@ fn run_development_and_ci(output: Output) -> Result<()> {
 fn run_ci(output: Output) -> Result<()> {
     ci::run(
         CiArgs {
-            command: CiCommand::Check(CheckCiArgs {
-                path: prompt_path("Path to validate", ".")?,
+            command: CiCommand::Check(FacadeCheckArgs {
+                target: InspectArgs::new(prompt_path("Path to validate", ".")?),
                 kind: CheckKind::Auto,
                 deny_warnings: prompt_confirm("Fail when warnings are found?", false)?,
-                filter: crate::commands::DiagnosticFilterArgs::default(),
             }),
         },
         output,
@@ -531,7 +504,22 @@ fn prompt_select(prompt: &str, items: &[&str], default: usize) -> Result<usize> 
 mod tests {
     use std::collections::HashSet;
 
-    use super::{CatalogAction, DocsKind, MenuAction, ToolAction, validate_interactive_mode};
+    use super::{CatalogAction, DocsKind, Interaction, MenuAction, Output, ToolAction};
+
+    fn validate_interactive_mode(
+        non_interactive: bool,
+        yes: bool,
+        json: bool,
+        terminal: bool,
+    ) -> anyhow::Result<()> {
+        Interaction::resolve(
+            non_interactive,
+            yes,
+            Output::new(json, false, false),
+            terminal,
+        )
+        .require("rustuse", "a command", "See --help")
+    }
 
     #[test]
     fn menu_labels_are_non_empty_and_unique() {

@@ -1,7 +1,9 @@
 //! Defines the public RustUse command surface and routes parsed commands to
 //! their command adapters.
 
-use anyhow::Result;
+use std::io::{self, IsTerminal};
+
+use anyhow::{Result, bail};
 use clap::{ArgAction, Args, Subcommand};
 
 use crate::rustuse::diagnostics::IssueFilter;
@@ -15,6 +17,7 @@ pub mod check;
 pub mod ci;
 pub mod completions;
 pub mod dev;
+mod diagnostics;
 pub mod diff;
 pub mod docs;
 pub mod doctor;
@@ -126,25 +129,88 @@ impl DiagnosticFilterArgs {
     }
 }
 
+/// All guided input, including repair selectors, follows the same policy.
+/// Dialoguer reads stdin and draws its prompts on stderr.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Interaction {
+    Terminal,
+    Disabled(&'static str),
+}
+
+impl Interaction {
+    fn resolve(non_interactive: bool, yes: bool, output: Output, terminal: bool) -> Self {
+        if non_interactive {
+            Self::Disabled("with `--non-interactive`")
+        } else if yes {
+            Self::Disabled("with `--yes`")
+        } else if output.is_json() {
+            Self::Disabled("with `--json`")
+        } else if output.is_quiet() {
+            Self::Disabled("with `--quiet`")
+        } else if !terminal {
+            Self::Disabled("outside an interactive terminal")
+        } else {
+            Self::Terminal
+        }
+    }
+
+    fn require(self, command: &str, input: &str, guidance: &str) -> Result<()> {
+        if let Self::Disabled(reason) = self {
+            bail!("{input} is required {reason}. {guidance} for `{command}`");
+        }
+        Ok(())
+    }
+}
+
 /// Routes parsed CLI arguments to a command or the guided interactive menu.
 pub fn run(cli: Cli) -> Result<()> {
     let output = Output::new(cli.json, cli.quiet, cli.verbose);
+    let interaction = Interaction::resolve(
+        cli.non_interactive,
+        cli.yes,
+        output,
+        io::stdin().is_terminal() && io::stderr().is_terminal() && io::stdout().is_terminal(),
+    );
 
+    // Clap allows the global flag in any position. Reject unsupported
+    // combinations before a menu, an inspection or a mutation can start.
+    if cli.fleet
+        && !matches!(
+            &cli.command,
+            Some(Commands::Dev(dev::DevArgs {
+                command: Some(dev::DevCommands::Report(_)),
+            }))
+        )
+    {
+        let name = match &cli.command {
+            Some(Commands::Dev(args)) => {
+                args.command.as_ref().map_or("dev", dev::DevCommands::name)
+            },
+            Some(Commands::Ci(_)) => "ci check",
+            _ => "rustuse",
+        };
+        return output.result(
+            name,
+            Err(anyhow::anyhow!(
+                "`--fleet` is supported only by `rustuse dev report`"
+            )),
+        );
+    }
     match cli.command {
-        Some(command) => run_command(command, output, cli.non_interactive, cli.yes),
-        None => interactive::run(output, cli.non_interactive, cli.yes),
+        Some(command) => run_command(command, output, interaction),
+        None => interactive::run(output, interaction),
     }
 }
 
 /// Dispatches a selected top-level command to its command adapter.
-fn run_command(command: Commands, output: Output, non_interactive: bool, yes: bool) -> Result<()> {
+fn run_command(command: Commands, output: Output, interaction: Interaction) -> Result<()> {
     match command {
         Commands::Add(args) => add::run(args, output),
         Commands::Catalog(args) => catalog::run(args, output),
         Commands::Check(args) => check::run(args, output),
         Commands::Ci(args) => ci::run(args, output),
         Commands::Completions(args) => completions::run(args),
-        Commands::Dev(args) => dev::run(args, output, non_interactive, yes),
+        Commands::Dev(args) => dev::run(args, output, interaction),
         Commands::Diff(args) => diff::run(args, output),
         Commands::Docs(args) => docs::run(args, output),
         Commands::Doctor(args) => doctor::run(args, output),

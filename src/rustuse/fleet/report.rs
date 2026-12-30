@@ -24,8 +24,10 @@ const TOP_MANIFEST_OFFENDER_LIMIT: usize = 15;
 #[derive(Debug, Serialize)]
 struct FleetReportResponse {
     command: &'static str,
+    subject: &'static str,
     status: String,
     overall_status: String,
+    root: PathBuf,
     fleet: PathBuf,
     fleet_name: String,
     output: PathBuf,
@@ -37,6 +39,7 @@ struct FleetReportResponse {
     child_crates: usize,
     manifests: usize,
     issues: usize,
+    selected_issues: usize,
     total_issues: usize,
     manifest_issues: usize,
     total_manifest_issues: usize,
@@ -62,9 +65,11 @@ pub(crate) fn generate_markdown_report(
     write_markdown_report(&output_path, &report)?;
 
     let response = FleetReportResponse {
-        command: "fleet report",
+        command: "dev report",
+        subject: "fleet",
         status: report_status(diagnostics, &selected, filter.is_active()).to_owned(),
         overall_status: diagnostics.status().to_owned(),
+        root: diagnostics.fleet.clone(),
         fleet: diagnostics.fleet.clone(),
         fleet_name: diagnostics.name.clone(),
         output: output_path,
@@ -76,6 +81,7 @@ pub(crate) fn generate_markdown_report(
         child_crates: diagnostics.child_crate_count(),
         manifests: diagnostics.manifest_count(),
         issues: selected.selected_issue_count(),
+        selected_issues: selected.selected_issue_count(),
         total_issues: selected.total_issue_count,
         manifest_issues: selected.manifest_issue_count(),
         total_manifest_issues: diagnostics.manifest_issue_count(),

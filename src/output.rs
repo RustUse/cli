@@ -60,11 +60,6 @@ impl Output {
         Self { format, verbosity }
     }
 
-    /* #[must_use]
-    pub const fn format(&self) -> OutputFormat {
-        self.format
-    } */
-
     #[must_use]
     pub const fn is_json(&self) -> bool {
         matches!(self.format, OutputFormat::Json)
@@ -118,6 +113,17 @@ impl Output {
         let mut writer = stdout.lock();
 
         Self::write_json(&mut writer, value)
+    }
+
+    /// Emit one structured failure for an operation that failed before it
+    /// produced a response. Preserve the error for stderr and the exit code.
+    pub(crate) fn result<T>(&self, command: &str, result: Result<T>) -> Result<T> {
+        if self.is_json()
+            && let Err(error) = &result
+        {
+            self.record(command, "error", &format!("{error:#}"))?;
+        }
+        result
     }
 
     /// Writes a simple command result.

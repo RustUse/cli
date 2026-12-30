@@ -129,11 +129,13 @@ rustuse catalog search <query> [--limit <count>]
 
 ```bash
 rustuse dev inspect [path]
+rustuse dev check [path] [--deny-warnings]
 rustuse dev report [path] [--output <path>]
 rustuse dev report [path] --fleet [--output <path>]
 rustuse dev fix [path]
 rustuse dev fix [path] --all
 rustuse dev fix [path] --all --write
+rustuse dev repair [path] --group <group> [--write]
 ```
 
 Run `rustuse dev` without a dev subcommand to open the guided maintainer menu.
@@ -174,8 +176,11 @@ Available global flags:
 - `--json` emits machine-readable JSON where supported.
 - `--yes` accepts safe command-specific defaults without prompting.
 - `--non-interactive` disables prompts and fails when required input has no default.
+- `--fleet` selects a fleet for `dev report`. Other commands reject this flag before doing any work.
 
-`--yes`, `--non-interactive`, and `--json` require an explicit command. They do not select a default workflow when `rustuse` or `rustuse dev` is invoked without a subcommand.
+Guided menus and repair prompts require an interactive terminal.
+Supply an explicit command and any required selectors when using `--yes`,
+`--non-interactive`, `--json`, `--quiet` or redirected streams.
 
 ## Adoption model
 
@@ -399,7 +404,26 @@ cd use-fs
 rustuse dev inspect .
 ```
 
-Inspection analyzes repository shape and reports findings without writing managed changes.
+`dev inspect` lists findings and exits successfully when inspection completes,
+even if a facade has errors. `dev check` and `ci check` use the same
+inspection and filters. Both checks fail on selected errors. Add
+`--deny-warnings` to fail on selected warnings too. These commands are
+read-only.
+
+```bash
+rustuse dev check . --deny-warnings
+rustuse --json dev inspect . --severity error
+```
+
+JSON includes the invoked command, selected and overall status, issue
+counts and an `issues` array with severity, code, path, message and repair
+eligibility. Checks also include `passed`. A denied warning retains
+`status: "warning"` and sets `passed` to false. A report identifies
+`dev report` and its `subject` (`facade` or `fleet`).
+
+For these workflows and repairs, a runtime failure before results are
+available returns a JSON error record with a message and exits nonzero.
+Argument parsing errors use stderr and exit code 2.
 
 ### Generate a facade report
 
@@ -499,8 +523,8 @@ metadata, explicit managed-file replacements, and unsafe batches require
 manual review. Inspection never stages or writes repairs.
 
 With filters, report `status`, errors, warnings, fixable counts and manual
-counts describe the selected findings. `overall_status` covers all findings and, for fleets,
-repository inventory checks. `total_issues` and `total_manifest_issues`
+counts describe the selected findings. `overall_status` covers all findings
+and, for fleets, repository inventory checks. `total_issues` and `total_manifest_issues`
 retain the unfiltered counts. Each issue in `--json ci check` includes a
 `fixable` flag.
 
@@ -512,7 +536,8 @@ the facade name. Legacy nested facades still receive migration diagnostics.
 
 ### Repair facade drift
 
-Both `rustuse dev fix` and `rustuse dev repair` preview changes by default.
+`rustuse dev fix` and `rustuse dev repair` are equivalent. Both preview
+changes by default and retain the invoked command name in their output.
 Use `--code` for a specific diagnostic, `--group` for related repairs, or
 `--all` for the full set. Review the preview before adding `--write`.
 
@@ -555,7 +580,15 @@ it attempts to undo earlier changes without overwriting subsequent edits.
 Check the reported paths if rollback is incomplete. The batch cannot
 guarantee recovery from a crash or simultaneous writers.
 
-Use the interactive maintainer menu to choose repair groups.
+`--yes` never selects repairs or enables writes. For automation, specify
+`--all`, `--code`, `--group` or `--replace-managed`. Only `--write`
+applies changes. The guided maintainer menu previews the selected groups,
+including `managed-files`.
+
+Repair output uses `dry-run` for a pending preview, `fixed` after writing,
+`ok` when no changes are needed and `review` whenever edits were skipped.
+`files_changed` and `new_files` describe the plan. `files_written` and
+`files_created` count completed writes and stay at zero during previews.
 
 ```bash
 rustuse dev

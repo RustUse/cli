@@ -1,13 +1,13 @@
 //! CLI adapter for repairing one RustUse facade repository.
 
-use std::io::IsTerminal;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use clap::{ArgAction, Args};
 use dialoguer::{MultiSelect, theme::ColorfulTheme};
 
 use crate::{
+    commands::Interaction,
     output::Output,
     rustuse::facade::codes::FacadeIssueCode,
     rustuse::facade::fix::{
@@ -37,6 +37,11 @@ const REPAIR_CHOICES: &[RepairChoice] = &[
         label: "Package metadata",
         description: "inherited fields, documentation, and package lints",
     },
+    RepairChoice {
+        group: FacadeFixGroup::ManagedFiles,
+        label: "Managed files",
+        description: "create missing templates and preserve existing files",
+    },
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -48,21 +53,15 @@ struct RepairChoice {
 
 impl RepairChoice {
     fn display(self) -> String {
-        format!("{} — {}", self.label, self.description)
+        format!("{} ({}) — {}", self.label, self.group, self.description)
     }
-}
-
-#[derive(Debug)]
-enum RepairSelection {
-    All,
-    Targets(Vec<FacadeFixTarget>),
 }
 
 /// Repair supported issues in one RustUse facade repository.
 #[derive(Debug, Args)]
 pub struct DevRepairArgs {
     /// Path to the facade repository.
-    #[arg(default_value = ".")]
+    #[arg(default_value = ".", value_name = "PATH")]
     pub path: PathBuf,
 
     /// Select all supported repairs. Preserve existing managed files.
@@ -71,8 +70,8 @@ pub struct DevRepairArgs {
 
     /// Restrict repairs to a stable issue code.
     ///
-    /// May be supplied multiple times. When no selectors are supplied, an
-    /// interactive repair-group selector is shown.
+    /// Repeat for multiple codes. Without selectors, an interactive
+    /// terminal can prompt for groups. Automation requires a selector.
     #[arg(
         long = "code",
         value_name = "CODE",
@@ -82,7 +81,8 @@ pub struct DevRepairArgs {
 
     /// Restrict repairs to a repair group.
     ///
-    /// May be supplied multiple times.
+    /// Repeat for multiple groups. Groups are facade-wiring, workspace-shape,
+    /// workspace-dependencies, package-metadata and managed-files.
     #[arg(
         long = "group",
         value_name = "GROUP",
@@ -116,54 +116,38 @@ impl DevRepairArgs {
     }
 }
 
-pub fn run(args: DevRepairArgs, output: Output) -> Result<()> {
-    let selection = resolve_selection(&args)?;
-
-    run_with_selection(&args.path, selection, args.write, output)
+pub(super) fn run(
+    command: &'static str,
+    args: DevRepairArgs,
+    output: Output,
+    interaction: Interaction,
+) -> Result<()> {
+    let options = output.result(
+        command,
+        resolve_options(&args, command, interaction, select_targets_interactively),
+    )?;
+    let result = output.result(command, repair_engine::run(&args.path, options))?;
+    result.render(command, output)
 }
 
-fn run_with_selection(
-    path: &Path,
-    selection: RepairSelection,
-    write: bool,
-    output: Output,
-) -> Result<()> {
-    let mode = if write {
+fn resolve_options(
+    args: &DevRepairArgs,
+    command: &str,
+    interaction: Interaction,
+    prompt: impl FnOnce(FixMode) -> Result<Vec<FacadeFixTarget>>,
+) -> Result<FacadeFixOptions> {
+    let mode = if args.write {
         FixMode::Write
     } else {
         FixMode::DryRun
     };
-
-    let options = match selection {
-        RepairSelection::All => FacadeFixOptions::new(mode),
-        RepairSelection::Targets(targets) => targets
-            .into_iter()
-            .fold(FacadeFixOptions::new(mode), |options, target| {
-                options.with_target(target)
-            }),
-    };
-
-    repair_engine::run(path, options, output)?;
-
-    Ok(())
-}
-
-fn resolve_selection(args: &DevRepairArgs) -> Result<RepairSelection> {
+    let mut options = FacadeFixOptions::new(mode);
+    // The engine interprets an empty target list as all repairs. Only
+    // explicit --all may reach it with that representation.
     if args.all {
-        return Ok(RepairSelection::All);
+        return Ok(options);
     }
-
-    let targets = explicit_targets(args);
-
-    if !targets.is_empty() {
-        return Ok(RepairSelection::Targets(targets));
-    }
-
-    select_targets_interactively().map(RepairSelection::Targets)
-}
-
-fn explicit_targets(args: &DevRepairArgs) -> Vec<FacadeFixTarget> {
-    let targets = args
+    for target in args
         .codes
         .iter()
         .copied()
@@ -175,31 +159,26 @@ fn explicit_targets(args: &DevRepairArgs) -> Vec<FacadeFixTarget> {
                 .copied()
                 .map(FacadeFixTarget::ReplaceManaged),
         )
-        .collect::<Vec<_>>();
-
-    deduplicate_targets(&targets)
-}
-
-fn deduplicate_targets(targets: &[FacadeFixTarget]) -> Vec<FacadeFixTarget> {
-    let mut unique = Vec::with_capacity(targets.len());
-
-    for &target in targets {
-        if !unique.contains(&target) {
-            unique.push(target);
+    {
+        options = options.with_target(target);
+    }
+    if options.targets.is_empty() {
+        interaction.require(
+            command,
+            "a repair selector",
+            "Use --all, --code, --group or --replace-managed",
+        )?;
+        for target in prompt(mode)? {
+            options = options.with_target(target);
         }
     }
-
-    unique
+    if options.targets.is_empty() {
+        bail!("no facade repair groups were selected");
+    }
+    Ok(options)
 }
 
-pub(crate) fn select_targets_interactively() -> Result<Vec<FacadeFixTarget>> {
-    if !std::io::stdin().is_terminal() {
-        bail!(
-            "`rustuse dev repair` requires an interactive terminal when no selectors are supplied. \
-             Use `--all`, `--code`, `--group`, or `--replace-managed`"
-        );
-    }
-
+fn select_targets_interactively(mode: FixMode) -> Result<Vec<FacadeFixTarget>> {
     let labels = REPAIR_CHOICES
         .iter()
         .copied()
@@ -207,14 +186,13 @@ pub(crate) fn select_targets_interactively() -> Result<Vec<FacadeFixTarget>> {
         .collect::<Vec<_>>();
 
     let selected = MultiSelect::with_theme(&ColorfulTheme::default())
-        .with_prompt("Select the repair groups to apply")
+        .with_prompt(match mode {
+            FixMode::DryRun => "Select repair groups to preview",
+            FixMode::Write => "Select repair groups to write",
+        })
         .items(&labels)
         .interact()
         .context("failed to read facade repair selections")?;
-
-    if selected.is_empty() {
-        bail!("no facade repair groups were selected");
-    }
 
     selected
         .into_iter()
@@ -232,8 +210,12 @@ pub(crate) fn select_targets_interactively() -> Result<Vec<FacadeFixTarget>> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{DevRepairArgs, RepairSelection, deduplicate_targets, resolve_selection};
+    use super::{DevRepairArgs, FixMode, Interaction, REPAIR_CHOICES, resolve_options};
     use crate::rustuse::facade::fix::{FacadeFixGroup, FacadeFixTarget};
+
+    fn unexpected_prompt(_: FixMode) -> anyhow::Result<Vec<FacadeFixTarget>> {
+        panic!("repair selection must not prompt")
+    }
 
     #[test]
     fn interactive_arguments_default_to_a_dry_run() {
@@ -243,6 +225,7 @@ mod tests {
         assert!(!args.all);
         assert!(args.codes.is_empty());
         assert!(args.groups.is_empty());
+        assert!(args.replace_managed.is_empty());
         assert!(!args.write);
     }
 
@@ -257,14 +240,84 @@ mod tests {
             write: false,
         };
 
-        assert!(matches!(resolve_selection(&args), Ok(RepairSelection::All)));
+        let options = resolve_options(
+            &args,
+            "dev repair",
+            Interaction::Terminal,
+            unexpected_prompt,
+        )
+        .unwrap();
+        assert!(options.targets.is_empty());
+        assert!(!options.mode.writes_files());
     }
 
     #[test]
     fn duplicate_targets_are_removed_in_first_seen_order() {
-        let target = FacadeFixTarget::Group(FacadeFixGroup::WorkspaceShape);
-        let targets = deduplicate_targets(&[target, target]);
+        let mut args = DevRepairArgs::interactive(".".into());
+        args.groups = vec![
+            FacadeFixGroup::WorkspaceShape,
+            FacadeFixGroup::ManagedFiles,
+            FacadeFixGroup::WorkspaceShape,
+        ];
+        let options =
+            resolve_options(&args, "dev fix", Interaction::Terminal, unexpected_prompt).unwrap();
+        assert_eq!(
+            options.targets,
+            [
+                FacadeFixTarget::Group(FacadeFixGroup::WorkspaceShape),
+                FacadeFixTarget::Group(FacadeFixGroup::ManagedFiles)
+            ]
+        );
+    }
 
-        assert_eq!(targets, [target]);
+    #[test]
+    fn all_interactive_groups_can_be_selected_by_name() {
+        assert_eq!(REPAIR_CHOICES.len(), 5);
+        for choice in REPAIR_CHOICES {
+            assert_eq!(
+                choice.group.as_str().parse::<FacadeFixGroup>(),
+                Ok(choice.group)
+            );
+            assert!(choice.display().contains(choice.group.as_str()));
+        }
+    }
+
+    #[test]
+    fn empty_interactive_selection_never_becomes_all_repairs() {
+        for write in [false, true] {
+            let mut args = DevRepairArgs::interactive(".".into());
+            args.write = write;
+            let error = resolve_options(&args, "dev fix", Interaction::Terminal, |mode| {
+                assert_eq!(mode.writes_files(), write);
+                Ok(Vec::new())
+            })
+            .unwrap_err();
+            assert!(error.to_string().contains("no facade repair groups"));
+        }
+    }
+
+    #[test]
+    fn automation_never_falls_back_to_a_prompt_or_an_empty_target_list() {
+        for command in ["dev fix", "dev repair"] {
+            let mut args = DevRepairArgs::interactive(".".into());
+            for write in [false, true] {
+                args.write = write;
+                for (non_interactive, yes, json, quiet, terminal) in [
+                    (true, false, false, false, true),
+                    (false, true, false, false, true),
+                    (false, false, true, false, true),
+                    (false, false, false, true, true),
+                    (false, false, false, false, false),
+                ] {
+                    let mode = Interaction::resolve(
+                        non_interactive,
+                        yes,
+                        crate::output::Output::new(json, quiet, false),
+                        terminal,
+                    );
+                    assert!(resolve_options(&args, command, mode, unexpected_prompt).is_err());
+                }
+            }
+        }
     }
 }

@@ -3,22 +3,17 @@
 //! This layer collects missing inputs and delegates to dev command
 //! implementations.
 
-use std::{io::IsTerminal, path::PathBuf};
+use std::path::PathBuf;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use dialoguer::{Confirm, Input, Select, theme::ColorfulTheme};
 
-use crate::{commands::DiagnosticFilterArgs, output::Output};
-
 use super::{
-    DevCommandContext,
-    check::{self, DevCheckArgs},
-    fix::{self, DevFixArgs},
-    inspect::{self, DevInspectArgs},
-    new::{self, DevNewArgs},
-    repair::{self, DevRepairArgs},
-    report::{self, DevReportArgs},
-    setup::{self, DevSetupArgs},
+    DevCommands, new::DevNewArgs, repair::DevRepairArgs, report::DevReportArgs, setup::DevSetupArgs,
+};
+use crate::commands::{
+    DiagnosticFilterArgs,
+    diagnostics::{CheckArgs, CheckKind, InspectArgs},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,9 +43,9 @@ impl DevMenuAction {
     const fn label(self) -> &'static str {
         match self {
             Self::Check => "Check a RustUse facade",
-            Self::Fix => "Fix a RustUse facade",
+            Self::Fix => "Preview facade fixes (dev fix)",
             Self::Inspect => "Inspect a RustUse facade",
-            Self::Repair => "Repair a RustUse facade",
+            Self::Repair => "Preview facade repairs (dev repair)",
             Self::Report => "Generate a RustUse development report",
             Self::Setup => "Set up a RustUse development workspace",
             Self::New => "Create a new RustUse facade repository",
@@ -59,132 +54,44 @@ impl DevMenuAction {
     }
 }
 
-pub(crate) fn run(output: Output, context: DevCommandContext) -> Result<()> {
-    validate_interactive_mode(
-        context.non_interactive,
-        context.yes,
-        output.is_json(),
-        std::io::stdin().is_terminal(),
-    )?;
-
-    let action = prompt_dev_menu_action()?;
-
-    run_action(action, output, context)
-}
-
-fn validate_interactive_mode(
-    non_interactive: bool,
-    yes: bool,
-    json: bool,
-    stdin_is_terminal: bool,
-) -> Result<()> {
-    if non_interactive {
-        bail!(
-            "a dev subcommand is required when running non-interactively; \
-             try `rustuse dev --help`"
-        );
-    }
-
-    if yes {
-        bail!("a dev subcommand is required when using `--yes`; try `rustuse dev --help`");
-    }
-
-    if json {
-        bail!("a dev subcommand is required when using `--json`; try `rustuse dev --help`");
-    }
-
-    if !stdin_is_terminal {
-        bail!(
-            "a dev subcommand is required when running non-interactively; \
-             try `rustuse dev --help`"
-        );
-    }
-
-    Ok(())
-}
-
-fn prompt_dev_menu_action() -> Result<DevMenuAction> {
+/// Collect arguments only. The same dispatch and safeguards apply to
+/// explicit invocations and the menu. A guided repair is always a preview.
+pub(super) fn prompt_command() -> Result<Option<DevCommands>> {
     let actions = DevMenuAction::ALL;
     let labels = actions.map(DevMenuAction::label);
     let selected = prompt_select("What RustUse dev task do you want to run?", &labels, 0)?;
 
-    Ok(actions[selected])
-}
-
-fn run_action(action: DevMenuAction, output: Output, context: DevCommandContext) -> Result<()> {
-    match action {
-        DevMenuAction::Check => run_check(output),
-        DevMenuAction::Fix => run_fix(output),
-        DevMenuAction::Inspect => run_inspect(output),
-        DevMenuAction::Repair => run_repair(output),
-        DevMenuAction::Report => run_report(output, context),
-        DevMenuAction::Setup => run_setup(output),
-        DevMenuAction::New => run_new(output),
-        DevMenuAction::Exit => Ok(()),
-    }
-}
-
-fn run_check(output: Output) -> Result<()> {
-    check::run(
-        DevCheckArgs {
-            path: prompt_path("Path to check", ".")?,
-            filter: DiagnosticFilterArgs::default(),
+    let command = match actions[selected] {
+        DevMenuAction::Check => DevCommands::Check(CheckArgs {
+            target: InspectArgs::new(prompt_path("Path to check", ".")?),
+            kind: CheckKind::Auto,
+            deny_warnings: prompt_confirm("Fail when warnings are found?", false)?,
+        }),
+        DevMenuAction::Fix => {
+            DevCommands::Fix(DevRepairArgs::interactive(prompt_path("Path to fix", ".")?))
         },
-        output,
-    )
-}
-
-fn run_fix(output: Output) -> Result<()> {
-    let path = prompt_path("Path to fix", ".")?;
-
-    fix::run(DevFixArgs::interactive(path), output)
-}
-
-fn run_inspect(output: Output) -> Result<()> {
-    inspect::run(
-        DevInspectArgs {
-            path: prompt_path("Path to inspect", ".")?,
-            filter: DiagnosticFilterArgs::default(),
+        DevMenuAction::Inspect => {
+            DevCommands::Inspect(InspectArgs::new(prompt_path("Path to inspect", ".")?))
         },
-        output,
-    )
-}
-
-fn run_repair(output: Output) -> Result<()> {
-    let path = prompt_path("Path to repair", ".")?;
-
-    repair::run(DevRepairArgs::interactive(path), output)
-}
-
-fn run_report(output: Output, context: DevCommandContext) -> Result<()> {
-    report::run(
-        DevReportArgs {
+        DevMenuAction::Repair => DevCommands::Repair(DevRepairArgs::interactive(prompt_path(
+            "Path to repair",
+            ".",
+        )?)),
+        DevMenuAction::Report => DevCommands::Report(DevReportArgs {
             path: prompt_path("Path to report", ".")?,
             output: None,
             fleet: prompt_confirm("Generate a fleet report?", false)?,
             filter: DiagnosticFilterArgs::default(),
-        },
-        output,
-        context,
-    )
-}
-
-fn run_setup(output: Output) -> Result<()> {
-    setup::run(
-        DevSetupArgs {
+        }),
+        DevMenuAction::Setup => DevCommands::Setup(DevSetupArgs {
             path: prompt_path("Path to RustUse development workspace", ".")?,
-        },
-        output,
-    )
-}
-
-fn run_new(output: Output) -> Result<()> {
-    new::run(
-        DevNewArgs {
+        }),
+        DevMenuAction::New => DevCommands::New(DevNewArgs {
             path: prompt_path("Path for new facade repository", ".")?,
-        },
-        output,
-    )
+        }),
+        DevMenuAction::Exit => return Ok(None),
+    };
+    Ok(Some(command))
 }
 
 fn prompt_path(prompt: &str, default: &str) -> Result<PathBuf> {
@@ -215,7 +122,23 @@ fn prompt_select(prompt: &str, items: &[&str], default: usize) -> Result<usize> 
 mod tests {
     use std::collections::HashSet;
 
-    use super::{DevMenuAction, validate_interactive_mode};
+    use super::DevMenuAction;
+    use crate::{commands::Interaction, output::Output};
+
+    fn validate_interactive_mode(
+        non_interactive: bool,
+        yes: bool,
+        json: bool,
+        terminal: bool,
+    ) -> anyhow::Result<()> {
+        Interaction::resolve(
+            non_interactive,
+            yes,
+            Output::new(json, false, false),
+            terminal,
+        )
+        .require("rustuse dev", "a dev subcommand", "See --help")
+    }
 
     #[test]
     fn dev_menu_labels_are_non_empty_and_unique() {

@@ -49,7 +49,7 @@ pub(crate) struct Cli {
     #[arg(
         long,
         global = true,
-        help = "Operate across all RustUse projects discovered beneath the selected root."
+        help = "Report on a directory of RustUse facades (dev report only)."
     )]
     pub fleet: bool,
 

@@ -18,19 +18,14 @@ pub struct DevReportArgs {
     #[arg(long, value_name = "PATH")]
     pub output: Option<PathBuf>,
 
-    /// Treat PATH as a RustUse fleet root containing many use-* repositories.
-    #[arg(long)]
+    #[arg(from_global)]
     pub fleet: bool,
 
     #[command(flatten)]
     pub(crate) filter: DiagnosticFilterArgs,
 }
 
-pub(crate) fn run(
-    args: DevReportArgs,
-    output: Output,
-    _context: super::DevCommandContext,
-) -> Result<()> {
+pub(crate) fn run(args: DevReportArgs, output: Output) -> Result<()> {
     let subject = if args.fleet {
         ReportSubject::Fleet
     } else {

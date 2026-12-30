@@ -28,6 +28,7 @@ mod tooling;
 #[derive(Debug, Serialize)]
 struct FacadeReportResponse {
     command: &'static str,
+    subject: &'static str,
     status: String,
     overall_status: String,
     child_crates: usize,
@@ -59,7 +60,8 @@ pub(crate) fn generate_markdown_report(
     write_markdown_report(&output_path, &report)?;
 
     let response = FacadeReportResponse {
-        command: "facade report",
+        command: "dev report",
+        subject: "facade",
         status: selected.status().to_owned(),
         overall_status: diagnostics.status().to_owned(),
         child_crates: diagnostics.manifest.child_crate_count(),

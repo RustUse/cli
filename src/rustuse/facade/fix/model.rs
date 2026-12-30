@@ -190,7 +190,7 @@ impl FacadeFixPlan {
         self.changes.len()
     }
 
-    pub(crate) fn files_created(&self) -> usize {
+    pub(crate) fn new_files(&self) -> usize {
         self.changes.iter().filter(|change| change.created).count()
     }
 
@@ -227,7 +227,7 @@ pub(crate) struct FacadeFixSummary {
     /// Number of inspected files already matching the expected state.
     pub(crate) files_unchanged: usize,
 
-    /// Number of changed files that did not previously exist.
+    /// Number of new files actually created. Zero in a preview.
     pub(crate) files_created: usize,
 
     /// Individual planned or applied file changes.
@@ -245,12 +245,15 @@ impl FacadeFixSummary {
 }
 
 /// Result for one file included in a facade repair operation.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub(crate) struct FacadeFixChange {
     /// File path relative to the facade root.
     pub(crate) path: PathBuf,
 
     /// Whether the file did not exist when the plan was built.
+    pub(crate) new_file: bool,
+
+    /// Whether a new file was actually created.
     pub(crate) created: bool,
 
     /// Whether the file was written.
