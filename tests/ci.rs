@@ -167,6 +167,69 @@ fn ci_check_surfaces_one_missing_root_manifest_issue() {
 }
 
 #[test]
+fn release_workflow_accepts_either_name_and_counts_both_once() -> std::io::Result<()> {
+    let bin = CliBinary::rustuse();
+    for (current, legacy, expected) in [
+        (true, false, "release.yml"),
+        (false, true, "release-plz-release.yml"),
+        (true, true, "release.yml"),
+    ] {
+        let project = TempProject::complete_facade();
+        let facade = project.path().join("use-quant");
+        let workflows = facade.join(".github/workflows");
+        if current {
+            std::fs::write(workflows.join("release.yml"), "name: Release\n")?;
+        }
+        if !legacy {
+            std::fs::remove_file(workflows.join("release-plz-release.yml"))?;
+        }
+
+        for command in ["ci", "dev"] {
+            let output = run_raw_in(&bin, &facade, &[command, "check", ".", "--deny-warnings"]);
+            assert!(output.status.success(), "{expected}: {output:?}");
+        }
+
+        let output = run_raw_in(&bin, &facade, &["dev", "report", "."]);
+        assert!(output.status.success(), "{output:?}");
+        let report = std::fs::read_to_string(facade.join("rustuse-report.md"))?;
+        assert!(report.contains("Required GitHub workflows: `14/14`"));
+        assert!(report.contains(&format!("| `.github/workflows/{expected}` | yes |")));
+        if current {
+            assert!(!report.contains("release-plz-release.yml"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_release_workflow_reports_one_canonical_warning() -> std::io::Result<()> {
+    let bin = CliBinary::rustuse();
+    let project = TempProject::complete_facade();
+    let facade = project.path().join("use-quant");
+    std::fs::remove_file(facade.join(".github/workflows/release-plz-release.yml"))?;
+    // A directory with the expected name cannot satisfy a workflow file check.
+    std::fs::create_dir(facade.join(".github/workflows/release.yml"))?;
+
+    let output = run_raw_in(
+        &bin,
+        &facade,
+        &["--json", "ci", "check", ".", "--deny-warnings"],
+    );
+    assert!(!output.status.success());
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(response["total_issues"], 1, "{response:#}");
+    assert_eq!(response["warnings"], 1);
+    let issue = &response["issues"][0];
+    assert_eq!(issue["code"], "missing-github-ci-cd-surface");
+    assert_eq!(
+        issue["path"].as_str().map(std::path::Path::new),
+        Some(std::path::Path::new(".github/workflows/release.yml"))
+    );
+    assert_eq!(issue["fixable"], false);
+    Ok(())
+}
+
+#[test]
 fn ci_check_suppresses_github_descendants_when_container_is_missing() {
     let bin = CliBinary::rustuse();
     let project = TempProject::root_with_facade("github-container");
