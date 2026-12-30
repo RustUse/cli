@@ -1426,10 +1426,22 @@ mod tests {
 
     #[test]
     fn canonical_use_quant_fixture_has_no_manifest_issues() {
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        // Cargo excludes nested packages from .crate archives. Materialize
+        // the fixture manifests only inside this test's temporary workspace.
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/facade-manifest/canonical-use-quant");
-        let mut facade = crate::rustuse::facade::discover::discover_facade(fixture).unwrap();
-        facade.name = "use-quant".into();
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().join("use-quant");
+        for path in ["", "crates/use-math"] {
+            let dir = root.join(path);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::copy(
+                source.join(path).join("Cargo.toml.fixture"),
+                dir.join("Cargo.toml"),
+            )
+            .unwrap();
+        }
+        let facade = crate::rustuse::facade::discover::discover_facade(root).unwrap();
         let report = analyze_facade_repository_manifests(&facade);
 
         assert_eq!(report.manifest_count(), 2);

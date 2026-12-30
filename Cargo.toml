@@ -1,12 +1,30 @@
 [package]
 autobins = false
 categories = ["command-line-utilities", "development-tools", "development-tools::cargo-plugins"]
-description = "A Cargo subcommand and CLI for adopting, managing, and maintaining RustUse crates."
+description = "A CLI and Cargo subcommand for discovering RustUse crates and maintaining facade repositories."
 documentation = "https://docs.rs/rustuse-cli"
 edition = "2024"
 homepage = "https://rustuse.org/cli"
-include = ["LICENSE*", "README.md", "src/**", "tests/**"]
-keywords = ["cargo-subcommand", "cli", "dependency-manager", "rustuse", "workspace"]
+include = [
+    "/LICENSE",
+    "/LICENSE-APACHE",
+    "/LICENSE-MIT",
+    "/README.md",
+    "/src/**/*.rs",
+    "/src/templates/facade/.clippy.toml",
+    "/src/templates/facade/.editorconfig",
+    "/src/templates/facade/.gitattributes",
+    "/src/templates/facade/.gitleaks.toml",
+    "/src/templates/facade/.markdownlintignore",
+    "/src/templates/facade/.rustfmt.toml",
+    "/src/templates/facade/.taplo.toml",
+    "/src/templates/facade/.trivyignore",
+    "/src/templates/facade/deny.toml",
+    "/src/templates/facade/rust-toolchain.toml",
+    "/tests/**/*.rs",
+    "/tests/fixtures/**/*.toml.fixture",
+]
+keywords = ["cargo-subcommand", "cli", "developer-tools", "rustuse", "workspace"]
 license = "MIT OR Apache-2.0"
 name = "rustuse-cli"
 publish = ["crates-io"]
@@ -15,6 +33,9 @@ repository = "https://github.com/RustUse/cli"
 rust-version = "1.95.0"
 version = "0.2.0-beta.2"
 
+[package.metadata.docs.rs]
+all-features = true
+
 [workspace]
 resolver = "3"
 
@@ -22,21 +43,6 @@ resolver = "3"
 unsafe_code = "forbid"
 
 [workspace.lints.clippy]
-# Strict enforcement groups
-# correctness = { level = "deny", priority = -1 }
-
-# Warning groups
-# cargo = { level = "warn", priority = -1 }
-# complexity = { level = "warn", priority = -1 }
-# nursery = { level = "warn", priority = -1 }
-# pedantic = { level = "warn", priority = -1 }
-# perf = { level = "warn", priority = -1 }
-# style = { level = "warn", priority = -1 }
-# suspicious = { level = "warn", priority = -1 }
-
-# Explicitly kept off (Restriction must always be cherry-picked, never enabled as a whole)
-# restriction = { level = "allow", priority = -1 }
-
 dbg_macro = "warn"
 expect_used = "warn"
 todo = "warn"
@@ -65,7 +71,6 @@ clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 dialoguer = "0.12.0"
 getrandom = "0.4"
-ignore = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
@@ -73,15 +78,3 @@ toml_edit = "0.25.22"
 
 [dev-dependencies]
 tempfile = "3.27.0"
-# use-rust = { version = "0.2.0", path = "../use-rust/crates/use-rust" }
-# use-rust = { version = "0.1.0" }
-# use-rustacean = { version = "0.2.0" }
-# use-cli = { version = "0.1.0" }
-# use-config = { version = "0.1.0" }
-# use-fs = { version = "0.1.0" }
-# use-git = { version = "0.1.0" }
-# use-diagnostic = { version = "0.1.0" }
-# use-id = { version = "0.1.0" }
-# use-text = { version = "0.1.0" }
-# use-time = { version = "0.1.0" }
-# use-validate = { version = "0.1.0" }

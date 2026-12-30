@@ -5,7 +5,6 @@
 //! Runtime entry points are [`run`], [`run_cargo_subcommand`], and [`run_from`].
 //! Command modules adapt CLI arguments into `RustUse` workflows.
 
-#![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc = include_str!("../README.md")]
 
 use std::ffi::{OsStr, OsString};

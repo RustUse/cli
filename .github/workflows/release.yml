@@ -2,11 +2,14 @@ name: Release
 
 on:
   push:
-    tags:
-      - "v*.*.*"
+    tags: ["v*.*.*"]
 
 permissions:
   contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -14,208 +17,150 @@ env:
 jobs:
   validate:
     name: Validate release
+    if: github.repository == 'RustUse/cli' && github.event.created && !github.event.deleted
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-
+    timeout-minutes: 30
     steps:
-      - name: Checkout release tag
-        uses: actions/checkout@v6
+      - &checkout
+        name: Checkout the triggering commit and release history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify release tag
-        shell: bash
+      - &verify-tag
+        name: Verify tag, commit, main ancestry and publication policy
+        run: python3 .github/scripts/release.py verify-tag
+
+      - name: Check formatting, lints and documentation
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RUSTDOCFLAGS: -D warnings
         run: |
-          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+          cargo doc --workspace --all-features --no-deps --locked
 
-          package_version="$(
-            python3 - <<'PY'
-          import tomllib
-
-          with open("Cargo.toml", "rb") as manifest:
-              package = tomllib.load(manifest)["package"]
-
-          if package.get("publish") is False:
-              raise SystemExit("Cargo.toml has publish = false")
-
-          print(package["version"])
-          PY
-          )"
-
-          expected_tag="v${package_version}"
-
-          if [[ "${RELEASE_TAG}" != "${expected_tag}" ]]; then
-            echo "Release tag ${RELEASE_TAG} does not match Cargo.toml version ${package_version}."
-            exit 1
-          fi
+      - name: Verify the packaged crate before any release writes
+        run: |
+          python3 -B -m unittest discover -s .github/scripts
+          python3 .github/scripts/verify_package.py
+          cargo publish --dry-run --locked --registry crates-io
 
   build:
     name: Build ${{ matrix.target }}
     needs: validate
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-
           - os: windows-2025
             target: x86_64-pc-windows-msvc
-
           - os: macos-15-intel
             target: x86_64-apple-darwin
-
           - os: macos-15
             target: aarch64-apple-darwin
-
+    env:
+      TARGET: ${{ matrix.target }}
     steps:
-      - name: Checkout release tag
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ github.ref }}
-          persist-credentials: false
-
-      - name: Show Rust toolchain
-        run: rustup show
-
-      - name: Add target
-        run: rustup target add ${{ matrix.target }}
-
-      - name: Test
-        run: cargo test --workspace --all-targets --all-features --locked
-
-      - name: Build binaries
-        run: cargo build --release --locked --target ${{ matrix.target }}
-
-      - name: Package Unix binaries
-        if: runner.os != 'Windows'
+      - *checkout
+      - name: Test and build both binaries for the release target
         shell: bash
         run: |
-          set -euo pipefail
+          rustup target add "$TARGET"
+          cargo test --workspace --all-targets --all-features --locked --target "$TARGET"
+          cargo build --release --locked --bins --target "$TARGET"
 
-          rm -rf dist package
-          mkdir -p dist package
-
-          cp "target/${{ matrix.target }}/release/rustuse" package/
-          cp "target/${{ matrix.target }}/release/cargo-rustuse" package/
-
-          cp README.md package/
-          cp LICENSE-MIT package/
-          cp LICENSE-APACHE package/
-
-          tar -C package -czf \
-            "dist/rustuse-${{ github.ref_name }}-${{ matrix.target }}.tar.gz" \
-            .
-
-      - name: Package Windows binaries
-        if: runner.os == 'Windows'
-        shell: pwsh
+      - name: Smoke test and package native binaries
+        shell: bash
         run: |
-          $ErrorActionPreference = "Stop"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python .github/scripts/release.py archive
+          else
+            python3 .github/scripts/release.py archive
+          fi
 
-          Remove-Item -Recurse -Force dist, package -ErrorAction SilentlyContinue
-
-          New-Item -ItemType Directory -Force dist | Out-Null
-          New-Item -ItemType Directory -Force package | Out-Null
-
-          Copy-Item "target/${{ matrix.target }}/release/rustuse.exe" package/
-          Copy-Item "target/${{ matrix.target }}/release/cargo-rustuse.exe" package/
-          Copy-Item README.md package/
-          Copy-Item LICENSE-MIT package/
-          Copy-Item LICENSE-APACHE package/
-
-          Compress-Archive `
-            -Path package/* `
-            -DestinationPath "dist/rustuse-${{ github.ref_name }}-${{ matrix.target }}.zip" `
-            -Force
-
-      - name: Upload packaged binary
-        uses: actions/upload-artifact@v6
+      - name: Upload packaged binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rustuse-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
+          compression-level: 0
 
-  release:
-    name: Publish GitHub Release
+  draft:
+    name: Prepare GitHub release draft
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-
     permissions:
       contents: write
-
     steps:
-      - name: Checkout release tag
-        uses: actions/checkout@v6
+      - *checkout
+      - name: Download each target separately
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          ref: ${{ github.ref }}
-          persist-credentials: false
+          pattern: rustuse-*
+          path: incoming
+          digest-mismatch: error
 
-      - name: Download packaged binaries
-        uses: actions/download-artifact@v8
-        with:
-          path: dist
-          merge-multiple: true
+      - name: Verify all four archives and their checksums
+        run: |
+          python3 .github/scripts/release.py collect
+          (cd dist && sha256sum --check --strict SHA256SUMS)
 
-      - name: Publish GitHub Release
+      - *verify-tag
+      - name: Stage release assets
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-
-          release_flags=(
-            --verify-tag
-            --generate-notes
-            --title "rustuse-cli ${GITHUB_REF_NAME}"
-          )
-
-          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
-            release_flags+=(--prerelease)
-          else
-            release_flags+=(--latest)
-          fi
-
-          gh release create \
-            "${GITHUB_REF_NAME}" \
-            dist/* \
-            "${release_flags[@]}"
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+            --generate-notes --title "rustuse-cli $GITHUB_REF_NAME"
 
   publish-crate:
     name: Publish to crates.io
-    needs: release
+    needs: draft
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-
     permissions:
       contents: read
       id-token: write
-
     steps:
-      - name: Checkout release tag
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ github.ref }}
-          persist-credentials: false
-
-      - name: Show Rust toolchain
-        run: rustup show
-
-      - name: Verify package
-        run: cargo publish --dry-run --locked
-
+      - *checkout
+      - *verify-tag
       - name: Authenticate with crates.io
         id: crates_io
-        uses: rust-lang/crates-io-auth-action@v1
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
 
-      - name: Publish to crates.io
-        run: cargo publish --locked
+      - name: Publish the verified version
+        run: cargo publish --locked --registry crates-io
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates_io.outputs.token }}
+
+  release:
+    name: Publish GitHub Release
+    needs: publish-crate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - *checkout
+      - *verify-tag
+      - name: Publish the draft after crates.io succeeds
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=(--draft=false)
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            flags+=(--prerelease --latest=false)
+          else
+            flags+=(--latest)
+          fi
+          gh release edit "$GITHUB_REF_NAME" "${flags[@]}"

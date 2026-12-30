@@ -267,9 +267,9 @@ impl TempProject {
         let project = Self::root_with_facade("quant");
 
         let root_manifest =
-            include_str!("../fixtures/facade-manifest/canonical-use-quant/Cargo.toml");
+            include_str!("../fixtures/facade-manifest/canonical-use-quant/Cargo.toml.fixture");
         let child_manifest = include_str!(
-            "../fixtures/facade-manifest/canonical-use-quant/crates/use-math/Cargo.toml"
+            "../fixtures/facade-manifest/canonical-use-quant/crates/use-math/Cargo.toml.fixture"
         );
 
         project.write("use-quant/Cargo.toml", root_manifest);

@@ -2,8 +2,7 @@ name: CI
 
 on:
   pull_request:
-    branches:
-      - main
+    branches: [main]
   merge_group:
   workflow_dispatch:
 
@@ -14,26 +13,16 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  validate:
-    name: Validate ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: ubuntu-24.04
-            os: ubuntu-24.04
-
-          - name: windows-2025
-            os: windows-2025
-
-          - name: macos-15-arm64
-            os: macos-15
-
-    steps:
+  # Independent job results let CI Required detect a single cancelled runner.
+  linux:
+    name: Validate ubuntu-24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps: &validation
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Show Rust toolchain
         run: rustup show
@@ -44,34 +33,64 @@ jobs:
       - name: Format check
         run: cargo fmt --all -- --check
 
+      - name: Check
+        run: cargo check --workspace --all-targets --all-features --locked
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
       - name: Test
         run: cargo test --workspace --all-targets --all-features --locked
 
+      - name: Documentation
+        if: runner.os == 'Linux'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --all-features --no-deps --locked
+
       - name: Build
         run: cargo build --workspace --all-targets --all-features --release --locked
+
+      - name: Verify native binary archive
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python .github/scripts/release.py smoke
+          else
+            python3 .github/scripts/release.py smoke
+          fi
+
+      - name: Test packaging safeguards and the unpacked crate
+        if: runner.os == 'Linux'
+        run: |
+          python3 -B -m unittest discover -s .github/scripts
+          python3 .github/scripts/verify_package.py
+
+  windows:
+    name: Validate windows-2025
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps: *validation
+
+  macos:
+    name: Validate macos-15-arm64
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps: *validation
 
   required:
     name: CI Required
     runs-on: ubuntu-24.04
-    needs:
-      - validate
+    timeout-minutes: 5
+    needs: [linux, windows, macos]
     if: always()
-
     steps:
-      - name: Check required jobs
+      - name: Require success from every platform
         shell: bash
+        env:
+          LINUX: ${{ needs.linux.result }}
+          WINDOWS: ${{ needs.windows.result }}
+          MACOS: ${{ needs.macos.result }}
         run: |
-          if [[ "${{ contains(needs.*.result, 'failure') }}" == "true" ]]; then
-            echo "One or more required jobs failed."
-            exit 1
-          fi
-
-          if [[ "${{ contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
-            echo "One or more required jobs were cancelled."
-            exit 1
-          fi
-
-          echo "All required jobs passed."
+          echo "Linux=$LINUX Windows=$WINDOWS macOS=$MACOS"
+          [[ "$LINUX" == success && "$WINDOWS" == success && "$MACOS" == success ]]

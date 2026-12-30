@@ -723,6 +723,43 @@ Install the current local build:
 cargo install --path . --locked --force
 ```
 
+### Verify the package
+
+From a clean checkout, use Python 3.11 or newer to run the same package
+checks as Linux CI. The verifier checks the actual crate archive, its Git
+revision and lockfile, then runs the Rust tests from a temporary directory.
+
+```bash
+python3 -B -m unittest discover -s .github/scripts
+python3 .github/scripts/verify_package.py
+cargo publish --dry-run --locked --registry crates-io
+```
+
+The crate includes both binaries' sources, the library, the embedded repair
+templates and the test suite. Test manifests use the `.toml.fixture` suffix
+so Cargo includes them. Tests materialize them as `Cargo.toml` in disposable
+workspaces. Add new embedded assets to both the package include list and
+the archive checks.
+
+### Release safeguards
+
+Pull requests exercise native archive creation without publishing. The
+release workflow runs only for a newly pushed version tag. It verifies the
+exact package version and requires the tagged commit to be reachable from
+`main`. It checks the crate and performs a publication dry run before staging
+any release assets.
+
+Linux, Windows and both macOS architectures ship separate archives containing
+`rustuse`, `cargo-rustuse`, the README and license files. The workflow checks
+all four archives and stages them with `SHA256SUMS` in a GitHub draft.
+Only the crates.io publication job requests an OIDC token. The GitHub release
+becomes public after crate publication succeeds. Prereleases stay off the
+latest release channel.
+
+If publication is interrupted, check the registry and the GitHub draft
+before retrying. Once the version exists on crates.io, retry only the
+remaining GitHub release step.
+
 ## Design principles
 
 The CLI is intentionally conservative.
