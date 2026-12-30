@@ -42,5 +42,5 @@ pub struct FerrisArgs {
 }
 
 pub fn run(args: FerrisArgs, output: Output) -> Result<()> {
-    output.line(args.greeting.message())
+    output.record("ferris", "ok", args.greeting.message())
 }

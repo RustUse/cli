@@ -1,6 +1,6 @@
 //! Lists tracked entries or the built-in catalog.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
@@ -45,37 +45,38 @@ struct ListEntry {
 }
 
 pub fn run(args: ListArgs, output: Output) -> Result<()> {
-    if args.all {
-        return list_catalog(&output);
-    }
-
-    list_tracked(&args.path, &output)
-}
-
-fn list_catalog(output: &Output) -> Result<()> {
-    let mut entries: Vec<_> = catalog::all_entries()
-        .iter()
-        .map(|entry| ListEntry {
-            name: entry.name.to_string(),
-            mode: "catalog".to_owned(),
-        })
-        .collect();
-
+    let (scope, mut entries) = if args.all {
+        (ListScope::Catalog, catalog_entries())
+    } else {
+        (
+            ListScope::Tracked,
+            output.result("list", tracked_entries(&args.path))?,
+        )
+    };
     entries.sort_by(|left, right| left.name.cmp(&right.name));
-
     render(
-        output,
+        &output,
         ListResponse {
             command: "list",
             status: if entries.is_empty() { "empty" } else { "ok" },
-            scope: ListScope::Catalog,
+            scope,
             returned: entries.len(),
             entries,
         },
     )
 }
 
-fn list_tracked(path: &PathBuf, output: &Output) -> Result<()> {
+fn catalog_entries() -> Vec<ListEntry> {
+    catalog::all_entries()
+        .iter()
+        .map(|entry| ListEntry {
+            name: entry.name.to_string(),
+            mode: "catalog".to_owned(),
+        })
+        .collect()
+}
+
+fn tracked_entries(path: &Path) -> Result<Vec<ListEntry>> {
     let root = std::fs::canonicalize(path)
         .with_context(|| format!("failed to resolve `{}`", path.display()))?;
     let state = project::detect(&root);
@@ -91,27 +92,14 @@ fn list_tracked(path: &PathBuf, output: &Output) -> Result<()> {
         .with_context(|| format!("failed to read `{}`", state.config_path.display()))?;
     let rustuse_config = config::from_toml(&raw)?;
 
-    let mut entries: Vec<_> = rustuse_config
+    Ok(rustuse_config
         .primitives
         .into_iter()
         .map(|primitive| ListEntry {
             name: primitive.name,
             mode: primitive.mode.as_str().to_owned(),
         })
-        .collect();
-
-    entries.sort_by(|left, right| left.name.cmp(&right.name));
-
-    render(
-        output,
-        ListResponse {
-            command: "list",
-            status: if entries.is_empty() { "empty" } else { "ok" },
-            scope: ListScope::Tracked,
-            returned: entries.len(),
-            entries,
-        },
-    )
+        .collect())
 }
 
 fn render(output: &Output, response: ListResponse) -> Result<()> {

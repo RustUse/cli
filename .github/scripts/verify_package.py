@@ -68,9 +68,10 @@ def main():
     subprocess.run(["cargo", "package", "--locked"], check=True)
     with TemporaryDirectory() as tmp:
         verify_archive(target / "package" / f"{prefix}.crate", prefix, Path(tmp))
+        # Build from the archive without reusing or replacing checkout binaries.
         subprocess.run(
             ["cargo", "test", "--all-targets", "--all-features", "--locked"],
-            cwd=tmp, env={**os.environ, "CARGO_TARGET_DIR": str(target),
+            cwd=tmp, env={**os.environ, "CARGO_TARGET_DIR": str(Path(tmp) / "target"),
                           "RUSTUP_TOOLCHAIN": package["rust_version"]}, check=True,
         )
 

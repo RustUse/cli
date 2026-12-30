@@ -69,8 +69,11 @@ struct ProjectDetails {
 }
 
 pub fn run(args: DoctorArgs, output: Output) -> Result<()> {
-    let root = std::fs::canonicalize(&args.path)
-        .with_context(|| format!("failed to resolve `{}`", args.path.display()))?;
+    let root = output.result(
+        "doctor",
+        std::fs::canonicalize(&args.path)
+            .with_context(|| format!("failed to resolve `{}`", args.path.display())),
+    )?;
 
     let state = project::detect(&root);
     let config_result = read_config(&state.config_path);

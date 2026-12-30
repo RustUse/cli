@@ -16,9 +16,12 @@ pub struct UpgradeArgs {
 
 /// Adapts CLI arguments into the RustUse CLI upgrade workflow.
 pub(crate) fn run(args: UpgradeArgs, output: Output) -> Result<()> {
-    let outcome = upgrade::run(UpgradeOptions {
-        dry_run: args.dry_run,
-    })?;
+    let outcome = output.result(
+        "upgrade",
+        upgrade::run(UpgradeOptions {
+            dry_run: args.dry_run,
+        }),
+    )?;
 
     match outcome.status {
         UpgradeStatus::Planned => output.record(

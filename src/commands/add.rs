@@ -38,7 +38,7 @@ pub fn run(args: AddArgs, output: Output) -> Result<()> {
         return unavailable::reject("add", unavailable::OWN, output);
     }
 
-    let root = std::env::current_dir()?;
+    let root = output.result("add", std::env::current_dir().map_err(Into::into))?;
 
     let result = output.result(
         "add",

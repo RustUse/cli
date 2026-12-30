@@ -396,3 +396,55 @@ fn previews_distinguish_planned_new_files_from_completed_creations() {
         }
     }
 }
+
+#[test]
+fn project_errors_and_greetings_produce_one_json_record() {
+    let project = TempProject::new();
+    project.write("rustuse.toml", "[broken");
+    for entry in ENTRIES {
+        for args in [
+            vec!["doctor", "absent"],
+            vec!["list", "absent"],
+            vec!["list"],
+            vec!["init", "absent"],
+        ] {
+            let record = entry.json(project.path(), &args, 1);
+            assert_eq!(record["command"], args[0]);
+            assert_eq!(record["status"], "error");
+            assert!(!record["message"].as_str().unwrap().is_empty());
+        }
+        let greeting = entry.json(project.path(), &["ferris", "friends"], 0);
+        assert_eq!(greeting["command"], "ferris");
+        assert_eq!(greeting["status"], "ok");
+        assert!(
+            greeting["message"]
+                .as_str()
+                .unwrap()
+                .contains("Ferris and Friends")
+        );
+    }
+}
+
+#[test]
+fn missing_cargo_is_an_upgrade_error_in_json() {
+    let project = TempProject::new();
+    let result = common::CliBinary::rustuse()
+        .command()
+        .current_dir(project.path())
+        .env("PATH", project.path())
+        .env("CARGO_HOME", project.path())
+        .env("CARGO_NET_OFFLINE", "true")
+        .args(["upgrade", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    let record: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(record["command"], "upgrade");
+    assert_eq!(record["status"], "error");
+    assert!(
+        record["message"]
+            .as_str()
+            .unwrap()
+            .contains("cargo install")
+    );
+}

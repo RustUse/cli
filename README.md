@@ -180,7 +180,7 @@ Available global flags:
 
 - `-v`, `--verbose` shows additional execution details.
 - `-q`, `--quiet` prints only essential output.
-- `--json` emits machine-readable JSON where supported.
+- `--json` emits a JSON record on stdout. Shell completions, help and version output remain plain text. Argument parsing errors go to stderr.
 - `--yes` skips prompts. Required commands and repair selectors must still be supplied.
 - `--non-interactive` disables prompts and fails when required input has no default.
 - `--fleet` selects a fleet for `dev report`. Other commands reject this flag before doing any work.
