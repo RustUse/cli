@@ -3,6 +3,7 @@ use std::path::Path;
 
 use crate::rustuse::facade::codes::{FacadeIssueBucket, FacadeIssueCode};
 use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
+use crate::rustuse::facade::fix::repairable_issues;
 use crate::rustuse::facade::issue::{FacadeIssue, FacadeIssueSeverity, FacadeIssueSurface};
 use crate::rustuse::fleet::diagnostics::FleetDiagnostics;
 
@@ -56,7 +57,7 @@ pub(crate) struct DiagnosticIssueRef<'a> {
 }
 
 impl<'a> DiagnosticIssueRef<'a> {
-    fn from_facade(facade_name: &'a str, issue: &'a FacadeIssue) -> Self {
+    fn from_facade(facade_name: &'a str, issue: &'a FacadeIssue, repairable: bool) -> Self {
         Self {
             code: issue.code,
             severity: issue.severity,
@@ -68,7 +69,7 @@ impl<'a> DiagnosticIssueRef<'a> {
                 FacadeIssueSurface::Manifest => DiagnosticSurface::Manifest,
                 FacadeIssueSurface::ManagedFile => DiagnosticSurface::ManagedFile,
             },
-            repairable: issue.repair.is_some(),
+            repairable,
         }
     }
 
@@ -85,36 +86,52 @@ pub(crate) struct FilteredDiagnostics<'a> {
 
 impl<'a> FilteredDiagnostics<'a> {
     pub(crate) fn from_facade(diagnostics: &'a FacadeDiagnostics, filter: &IssueFilter) -> Self {
-        let issues = diagnostics
-            .issues
-            .iter()
-            .map(|issue| DiagnosticIssueRef::from_facade(&diagnostics.facade.name, issue))
-            .filter(|issue| filter.matches(issue.code, issue.severity, issue.repairable))
-            .collect();
-
-        Self {
-            issues,
-            total_issue_count: diagnostics.issues.len(),
-        }
+        Self::select(std::iter::once(diagnostics), filter)
     }
 
     pub(crate) fn from_fleet(diagnostics: &'a FleetDiagnostics, filter: &IssueFilter) -> Self {
-        let issues = diagnostics
-            .facade_diagnostics
-            .iter()
-            .flat_map(|facade| {
-                facade
-                    .issues
-                    .iter()
-                    .map(move |issue| DiagnosticIssueRef::from_facade(&facade.facade.name, issue))
-            })
-            .filter(|issue| filter.matches(issue.code, issue.severity, issue.repairable))
-            .collect();
+        Self::select(&diagnostics.facade_diagnostics, filter)
+    }
 
+    fn select(
+        facades: impl IntoIterator<Item = &'a FacadeDiagnostics>,
+        filter: &IssueFilter,
+    ) -> Self {
+        let mut issues = Vec::new();
+        let mut total_issue_count = 0;
+        for facade in facades {
+            total_issue_count += facade.issues.len();
+            let planned = repairable_issues(facade);
+            for (index, issue) in facade.issues.iter().enumerate() {
+                let repairable = planned.contains(&index);
+                if filter.matches(issue.code, issue.severity, repairable) {
+                    issues.push(DiagnosticIssueRef::from_facade(
+                        &facade.facade.name,
+                        issue,
+                        repairable,
+                    ));
+                }
+            }
+        }
         Self {
             issues,
-            total_issue_count: diagnostics.issue_count(),
+            total_issue_count,
         }
+    }
+
+    pub(crate) fn fixable_count(&self) -> usize {
+        self.issues.iter().filter(|issue| issue.repairable).count()
+    }
+
+    pub(crate) fn manual_review_count(&self) -> usize {
+        self.selected_issue_count() - self.fixable_count()
+    }
+
+    pub(crate) fn manifest_issue_count(&self) -> usize {
+        self.issues
+            .iter()
+            .filter(|issue| issue.surface == DiagnosticSurface::Manifest)
+            .count()
     }
 
     pub(crate) fn error_count(&self) -> usize {

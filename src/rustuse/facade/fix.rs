@@ -4,11 +4,13 @@
 //! File inspection, TOML transformation, filesystem mutation, and output
 //! rendering are delegated to focused submodules.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::Result;
 
 use crate::output::Output;
+use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
 
 mod apply;
 mod guard;
@@ -20,6 +22,18 @@ mod render;
 pub(crate) use model::{
     FacadeFixGroup, FacadeFixOptions, FacadeFixSummary, FacadeFixTarget, FixMode, ManagedFileName,
 };
+
+/// Only advertise edits in a viable default batch. Inspection must still
+/// report every finding if the root or plan is unsafe for automatic repair.
+pub(crate) fn repairable_issues(diagnostics: &FacadeDiagnostics) -> BTreeSet<usize> {
+    let eligible = || -> Result<_> {
+        let dir = guard::validate_snapshot(diagnostics)?;
+        let (plan, planned) = plan::evaluate(diagnostics, &FacadeFixOptions::new(FixMode::DryRun))?;
+        apply::preflight(&dir, &plan, FixMode::Write)?;
+        Ok(planned)
+    };
+    eligible().unwrap_or_default()
+}
 
 /// Plans and applies repairs for one RustUse facade repository.
 ///

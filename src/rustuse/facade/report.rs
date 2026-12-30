@@ -29,6 +29,13 @@ mod tooling;
 struct FacadeReportResponse {
     command: &'static str,
     status: String,
+    overall_status: String,
+    child_crates: usize,
+    manifests: usize,
+    manifest_issues: usize,
+    total_manifest_issues: usize,
+    fixable_issues: usize,
+    manual_review_issues: usize,
     root: PathBuf,
     output: PathBuf,
     errors: usize,
@@ -53,7 +60,14 @@ pub(crate) fn generate_markdown_report(
 
     let response = FacadeReportResponse {
         command: "facade report",
-        status: diagnostics.status().to_owned(),
+        status: selected.status().to_owned(),
+        overall_status: diagnostics.status().to_owned(),
+        child_crates: diagnostics.manifest.child_crate_count(),
+        manifests: diagnostics.manifest.manifest_count(),
+        manifest_issues: selected.manifest_issue_count(),
+        total_manifest_issues: diagnostics.manifest.issue_count(),
+        fixable_issues: selected.fixable_count(),
+        manual_review_issues: selected.manual_review_count(),
         root: diagnostics.facade.root.clone(),
         output: output_path,
         errors: selected.error_count(),
@@ -75,11 +89,26 @@ fn render(output: &Output, response: &FacadeReportResponse) -> Result<()> {
         response.root.display()
     ))?;
     output.line(format!("status: {}", response.status))?;
+    output.line(format!(
+        "overall facade status: {}",
+        response.overall_status
+    ))?;
+    output.line(format!("child crates: {}", response.child_crates))?;
+    output.line(format!("manifests: {}", response.manifests))?;
     output.line(format!("errors: {}", response.errors))?;
     output.line(format!("warnings: {}", response.warnings))?;
     output.line(format!(
         "issues: {}/{} selected",
         response.selected_issues, response.total_issues
+    ))?;
+    output.line(format!(
+        "manifest issues: {}/{} selected",
+        response.manifest_issues, response.total_manifest_issues
+    ))?;
+    output.line(format!("fixable issues: {}", response.fixable_issues))?;
+    output.line(format!(
+        "manual review issues: {}",
+        response.manual_review_issues
     ))?;
     output.line(format!("wrote: {}", response.output.display()))
 }

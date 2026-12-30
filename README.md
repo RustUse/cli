@@ -481,6 +481,35 @@ A fleet report may include:
 - standard file consistency
 - recommended actions
 
+### Filter and interpret diagnostics
+
+Use `--code`, `--bucket`, `--severity`, and `--fixable` with `ci check`,
+`dev check`, `dev inspect`, or `dev report`. Severity is a minimum.
+Filters select findings after inspection.
+
+```bash
+rustuse --json ci check . --fixable
+rustuse dev report .. --fleet --severity error
+```
+
+A fixable finding has a planned edit in the default `dev fix --all` batch
+that passes read-only preflight. This includes prerequisites supplied by
+that batch. Narrower repair selections can skip dependent edits. Conflicting
+metadata, explicit managed-file replacements, and unsafe batches require
+manual review. Inspection never stages or writes repairs.
+
+With filters, report `status`, errors, warnings, fixable counts and manual
+counts describe the selected findings. `overall_status` covers all findings and, for fleets,
+repository inventory checks. `total_issues` and `total_manifest_issues`
+retain the unfiltered counts. Each issue in `--json ci check` includes a
+`fixable` flag.
+
+Fleet discovery visits direct `use-*` directories once and skips linked
+aliases. A malformed manifest counts as a file and carries its diagnostic.
+A missing root produces an error and adds no file to the count. Child
+counts include named packages under `crates/` and exclude collisions with
+the facade name. Legacy nested facades still receive migration diagnostics.
+
 ### Repair facade drift
 
 Both `rustuse dev fix` and `rustuse dev repair` preview changes by default.

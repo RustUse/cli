@@ -46,12 +46,17 @@ struct CheckResponse {
     errors: usize,
     warnings: usize,
     total_issues: usize,
+    selected_issues: usize,
+    manifest_issues: usize,
+    fixable_issues: usize,
+    manual_review_issues: usize,
     issues: Vec<CheckIssue>,
 }
 
 #[derive(Debug, Serialize)]
 struct CheckIssue {
     severity: String,
+    fixable: bool,
     code: String,
     message: String,
     path: Option<PathBuf>,
@@ -78,11 +83,16 @@ pub fn run(args: CheckCiArgs, output: Output) -> Result<()> {
         errors,
         warnings,
         total_issues: selected.total_issue_count,
+        selected_issues: selected.selected_issue_count(),
+        manifest_issues: selected.manifest_issue_count(),
+        fixable_issues: selected.fixable_count(),
+        manual_review_issues: selected.manual_review_count(),
         issues: selected
             .issues
             .iter()
             .map(|issue| CheckIssue {
                 severity: issue.severity.as_str().to_owned(),
+                fixable: issue.repairable,
                 code: issue.code.to_string(),
                 message: issue.message.to_owned(),
                 path: issue.path.map(PathBuf::from),

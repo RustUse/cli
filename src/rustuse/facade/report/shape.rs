@@ -71,12 +71,7 @@ fn root_package_present(diagnostics: &FacadeDiagnostics) -> bool {
         .manifests
         .iter()
         .find(|manifest| manifest.path == std::path::Path::new("Cargo.toml"))
-        .is_some_and(|manifest| {
-            !manifest
-                .issues
-                .iter()
-                .any(|issue| issue.code == FacadeIssueCode::MissingPackage)
-        })
+        .is_some_and(|manifest| manifest.has_package)
 }
 
 const fn is_shape_issue(code: FacadeIssueCode) -> bool {
@@ -84,6 +79,8 @@ const fn is_shape_issue(code: FacadeIssueCode) -> bool {
         code,
         FacadeIssueCode::MissingGitRepository
             | FacadeIssueCode::MissingRootManifest
+            | FacadeIssueCode::ReadManifest
+            | FacadeIssueCode::ParseManifest
             | FacadeIssueCode::MissingPackage
             | FacadeIssueCode::MissingCratesDirectory
             | FacadeIssueCode::MissingChildCrates

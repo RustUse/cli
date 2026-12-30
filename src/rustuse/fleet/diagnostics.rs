@@ -1,40 +1,28 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
-use crate::rustuse::fleet::discover::{
-    FleetFacadeEntry, FleetRepoEntry, discover_facades, discover_fleet_repos, resolve_existing_path,
-};
-use crate::rustuse::fleet::inspect::{RootSummary, display_name, inspect_root};
-use crate::rustuse::fleet::manifest::analyze_fleet_facades;
+use crate::rustuse::fleet::discover::{FleetRepoEntry, discover_fleet_repos};
+use crate::rustuse::fleet::inspect::{display_name, inspect_facades};
 
 #[derive(Debug)]
 pub(crate) struct FleetDiagnostics {
     pub(crate) fleet: PathBuf,
     pub(crate) name: String,
-    root_summary: RootSummary,
     pub(crate) repos: Vec<FleetRepoEntry>,
-    pub(crate) facades: Vec<FleetFacadeEntry>,
     pub(crate) facade_diagnostics: Vec<FacadeDiagnostics>,
 }
 
 impl FleetDiagnostics {
     pub(crate) fn inspect(path: &Path) -> Result<Self> {
-        let fleet = resolve_existing_path(path);
-        let name = display_name(&fleet).to_owned();
-        let root_summary = inspect_root(&fleet)?;
-        let repos = discover_fleet_repos(&fleet);
-        let facades = discover_facades(&fleet)?;
-        let facade_diagnostics = analyze_fleet_facades(&fleet, &facades)?;
-
+        let fleet = std::fs::canonicalize(path)
+            .with_context(|| format!("failed to resolve fleet `{}`", path.display()))?;
         Ok(Self {
+            name: display_name(&fleet).to_owned(),
+            repos: discover_fleet_repos(&fleet),
+            facade_diagnostics: inspect_facades(&fleet)?,
             fleet,
-            name,
-            root_summary,
-            repos,
-            facades,
-            facade_diagnostics,
         })
     }
 
@@ -49,40 +37,36 @@ impl FleetDiagnostics {
     }
 
     pub(crate) fn facade_count(&self) -> usize {
-        self.root_summary.use_dir_count
-    }
-
-    pub(crate) fn inspected_facade_count(&self) -> usize {
         self.facade_diagnostics.len()
     }
 
     pub(crate) fn facade_git_count(&self) -> usize {
-        self.root_summary.facade_git_count
+        self.facade_count() - self.missing_facade_git_count()
     }
 
     pub(crate) fn missing_facade_git_count(&self) -> usize {
-        self.root_summary.missing_git.len()
+        self.missing_facade_git_names().count()
     }
 
     pub(crate) fn has_cli(&self) -> bool {
-        self.root_summary.has_cli
+        self.repos.iter().any(|r| r.name == "cli" && r.present)
     }
 
     pub(crate) fn has_docs(&self) -> bool {
-        self.root_summary.has_docs
+        self.repos.iter().any(|r| r.name == "docs" && r.present)
     }
 
     pub(crate) fn missing_facade_git_names(&self) -> impl Iterator<Item = &str> {
-        self.root_summary
-            .missing_git
+        self.facade_diagnostics
             .iter()
-            .map(|path| display_name(path))
+            .filter(|d| !d.facade.has_git())
+            .map(|d| d.facade.name.as_str())
     }
 
     pub(crate) fn child_crate_count(&self) -> usize {
-        self.facades
+        self.facade_diagnostics
             .iter()
-            .map(|facade| facade.child_crate_count)
+            .map(|d| d.manifest.child_crate_count())
             .sum()
     }
 
@@ -101,13 +85,6 @@ impl FleetDiagnostics {
         self.facade_diagnostics
             .iter()
             .map(|diagnostics| diagnostics.manifest.issue_count())
-            .sum()
-    }
-
-    pub(crate) fn issue_count(&self) -> usize {
-        self.facade_diagnostics
-            .iter()
-            .map(|diagnostics| diagnostics.issues.len())
             .sum()
     }
 

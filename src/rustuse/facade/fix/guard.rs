@@ -9,11 +9,27 @@ use anyhow::{Context, Result, ensure};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, Metadata};
 
+use crate::rustuse::facade::codes::FacadeIssueCode;
 use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
 use crate::rustuse::template::{TemplateScope, facade_templates};
 
 /// Keep the same directory handle from inspection through the last mutation.
 pub(super) fn inspect(input: &Path) -> Result<(Dir, FacadeDiagnostics)> {
+    let (dir, root, has_crates) = open_root(input)?;
+    let diagnostics = FacadeDiagnostics::inspect(&root)?;
+    validate_identity(&diagnostics, &root, has_crates)?;
+    Ok((dir, diagnostics))
+}
+
+/// Reuse the repair boundary without inspecting the repository a second time.
+pub(super) fn validate_snapshot(diagnostics: &FacadeDiagnostics) -> Result<Dir> {
+    let (dir, root, has_crates) = open_root(&diagnostics.input_root)?;
+    validate_identity(diagnostics, &root, has_crates)?;
+    verify_manifests(&dir, diagnostics)?;
+    Ok(dir)
+}
+
+fn open_root(input: &Path) -> Result<(Dir, PathBuf, bool)> {
     let mut path = PathBuf::new();
     for component in input.components() {
         path.push(component);
@@ -55,16 +71,24 @@ pub(super) fn inspect(input: &Path) -> Result<(Dir, FacadeDiagnostics)> {
         file_metadata(&dir, Path::new(template.destination))?;
     }
 
-    let diagnostics = FacadeDiagnostics::inspect(&root)?;
+    Ok((dir, root, has_crates))
+}
+
+fn validate_identity(diagnostics: &FacadeDiagnostics, root: &Path, has_crates: bool) -> Result<()> {
     ensure!(
         diagnostics.facade.root == root,
         "facade path changed during inspection"
     );
-    validate_identity(&diagnostics, name, has_crates)?;
-    Ok((dir, diagnostics))
-}
-
-fn validate_identity(diagnostics: &FacadeDiagnostics, name: &str, has_crates: bool) -> Result<()> {
+    // Inspection retains unreadable managed files as manual findings so one
+    // bad file cannot abort fleet reporting. Repairs still fail closed.
+    if let Some(issue) = diagnostics
+        .issues
+        .iter()
+        .find(|issue| issue.code == FacadeIssueCode::ReadManagedFile)
+    {
+        anyhow::bail!("{}", issue.message);
+    }
+    let name = diagnostics.facade.name.as_str();
     let original = diagnostics
         .manifest
         .manifests

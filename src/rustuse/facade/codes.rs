@@ -115,6 +115,10 @@ define_facade_issue_codes! {
         id: "missing-managed-file",
         bucket: ManagedFiles,
     };
+    ReadManagedFile => {
+        id: "read-managed-file",
+        bucket: ManagedFiles,
+    };
     InvalidManagedFile => {
         id: "invalid-managed-file",
         bucket: ManagedFiles,

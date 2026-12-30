@@ -102,7 +102,7 @@ fn write_manifest_inventory(
     markdown.push_str("| Kind | Package | Status | Issues | Manifest |\n");
     markdown.push_str("|---|---|---:|---:|---|\n");
 
-    for manifest in &report.manifests {
+    for manifest in report.manifests.iter().filter(|m| m.present) {
         let package = manifest.package_name.as_deref().unwrap_or("<none>");
         let display_path = report_path(&manifest.path);
         let selected = issues

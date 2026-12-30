@@ -8,7 +8,7 @@ pub(crate) fn write_action_plan(markdown: &mut String, selected: &FilteredDiagno
     markdown.push_str("## Action Plan\n\n");
 
     if selected.issues.is_empty() {
-        markdown.push_str("- No required action.\n\n");
+        markdown.push_str("- No selected issues require action.\n\n");
         return;
     }
 
@@ -19,14 +19,8 @@ pub(crate) fn write_action_plan(markdown: &mut String, selected: &FilteredDiagno
         selected.warning_count()
     ));
 
-    let fixable_count = selected
-        .issues
-        .iter()
-        .filter(|issue| issue.repairable)
-        .count();
-    let manual_count = selected
-        .selected_issue_count()
-        .saturating_sub(fixable_count);
+    let fixable_count = selected.fixable_count();
+    let manual_count = selected.manual_review_count();
 
     markdown.push_str(&format!(
         "- Fixable by RustUse: `{fixable_count}` issue(s).\n"

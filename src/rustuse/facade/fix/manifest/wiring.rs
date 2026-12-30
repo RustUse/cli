@@ -157,7 +157,7 @@ impl Inputs<'_> {
                 let version = if let Some(old) = current {
                     old.as_str().context("expected a version string")?
                 } else {
-                    version(doc, child)?
+                    version(child)?
                 };
                 let mut dependency = InlineTable::new();
                 dependency.insert("version", version.into());
@@ -183,7 +183,7 @@ impl Inputs<'_> {
             },
             Edit::DependencyVersion(_) => {
                 local_source(current.context("missing dependency")?, name)?;
-                let v = version(doc, child)?.to_owned();
+                let v = version(child)?.to_owned();
                 insert(doc, &keys, "version", v)
             },
             _ => bail!("expected a workspace dependency edit"),
@@ -212,31 +212,10 @@ fn local_source(dependency: &Item, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn version<'a>(doc: &'a DocumentMut, child: &'a ManifestFileReport) -> Result<&'a str> {
-    if let Some(version) = child
+fn version(child: &ManifestFileReport) -> Result<&str> {
+    // Inspection resolves direct and inherited versions from the same snapshot.
+    child
         .package_version
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
-        return Ok(version);
-    }
-    let original = child
-        .original
-        .as_deref()
-        .context("missing child manifest")?;
-    let manifest = toml::from_str::<toml::Table>(original)?;
-    let inherited = manifest
-        .get("package")
-        .and_then(|p| p.get("version"))
-        .and_then(|v| v.get("workspace"))
-        .and_then(toml::Value::as_bool);
-    ensure!(
-        inherited == Some(true),
-        "missing package version in {}",
-        child.path.display()
-    );
-    get(doc, &["workspace", "package", "version"])
-        .and_then(Item::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .context("missing inherited workspace version")
+        .with_context(|| format!("missing package version in {}", child.path.display()))
 }

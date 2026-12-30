@@ -1,7 +1,7 @@
 //! Select exact operations from the inspected snapshot, then plan providers
 //! (workspace settings) before consumers (inherited package fields).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -11,7 +11,6 @@ use super::model::{
     FacadeFixGroup, FacadeFixOptions, FacadeFixPlan, FacadeFixSourceIssue, FacadeFixTarget,
     PlannedFileChange, SkippedRepair,
 };
-use crate::rustuse::facade::codes::FacadeIssueCode;
 use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
 use crate::rustuse::facade::issue::{FacadeRepairDescriptor, ManifestMutation};
 use crate::rustuse::facade::manifest::ManifestKind;
@@ -42,12 +41,22 @@ fn group(edit: &ManifestMutation) -> FacadeFixGroup {
     }
 }
 
-type ManifestEdits<'a> = BTreeMap<&'a Path, BTreeMap<ManifestMutation, FacadeIssueCode>>;
+type ManifestEdits<'a> = BTreeMap<&'a Path, BTreeMap<ManifestMutation, usize>>;
 
 pub(crate) fn build_plan(
     diagnostics: &FacadeDiagnostics,
     options: &FacadeFixOptions,
 ) -> Result<FacadeFixPlan> {
+    evaluate(diagnostics, options).map(|(plan, _)| plan)
+}
+
+/// Keep the original issue index. A path and code can identify several
+/// different dependencies, each with its own eligibility and skip reason.
+pub(super) fn evaluate(
+    diagnostics: &FacadeDiagnostics,
+    options: &FacadeFixOptions,
+) -> Result<(FacadeFixPlan, BTreeSet<usize>)> {
+    let mut planned = BTreeSet::new();
     let mut plan = FacadeFixPlan {
         root: diagnostics.facade.root.clone(),
         files_inspected: 0,
@@ -60,7 +69,7 @@ pub(crate) fn build_plan(
     let selects = |group| targets.is_empty() || targets.contains(&FacadeFixTarget::Group(group));
     let mut manifests = ManifestEdits::new();
 
-    for issue in &diagnostics.issues {
+    for (index, issue) in diagnostics.issues.iter().enumerate() {
         let explicit = targets.contains(&FacadeFixTarget::Issue(issue.code));
         let Some(repair) = &issue.repair else {
             if explicit {
@@ -83,11 +92,10 @@ pub(crate) fn build_plan(
                     "unexpected workspace edit for child `{}`",
                     path.display()
                 );
-                // Two diagnostics can identify the same absent field.
                 manifests
                     .entry(path)
                     .or_default()
-                    .insert(mutation.clone(), issue.code);
+                    .insert(mutation.clone(), index);
             },
             FacadeRepairDescriptor::ManagedFile { path, original } => {
                 let replace = original.is_some() && targets.iter().any(|target| {
@@ -110,6 +118,7 @@ pub(crate) fn build_plan(
                 } else {
                     plan.changes
                         .push(managed_change(path, original.as_deref())?);
+                    planned.insert(index);
                 }
             },
         }
@@ -120,10 +129,10 @@ pub(crate) fn build_plan(
     }
 
     if !manifests.is_empty() {
-        plan_manifests(&mut plan, diagnostics, manifests, selects)?;
+        plan_manifests(&mut plan, diagnostics, manifests, selects, &mut planned)?;
     }
     plan.changes.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(plan)
+    Ok((plan, planned))
 }
 
 fn plan_manifests(
@@ -131,6 +140,7 @@ fn plan_manifests(
     diagnostics: &FacadeDiagnostics,
     mut manifests: ManifestEdits<'_>,
     selects: impl Fn(FacadeFixGroup) -> bool,
+    planned: &mut BTreeSet<usize>,
 ) -> Result<()> {
     let reports = &diagnostics.manifest.manifests;
     let root = reports
@@ -175,17 +185,18 @@ fn plan_manifests(
                     .is_file(),
                 include_dependencies: selects(FacadeFixGroup::WorkspaceDependencies),
             };
-            for (edit, code) in edits {
+            for (edit, index) in edits {
                 // A skipped operation must leave no partial keys behind.
                 let mut candidate = document.clone();
                 if let Err(reason) = inputs.apply(&mut candidate, &edit) {
                     plan.skipped.push(SkippedRepair {
-                        code: code.as_str(),
+                        code: diagnostics.issues[index].code.as_str(),
                         path: report.path.clone(),
                         reason: reason.to_string(),
                     });
                 } else {
                     document = candidate;
+                    planned.insert(index);
                 }
             }
             let contents = manifest::render(&document, original)?;

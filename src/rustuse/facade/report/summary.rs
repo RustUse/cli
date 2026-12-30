@@ -33,6 +33,10 @@ pub(crate) fn write_summary(
         diagnostics.facade.crate_count()
     ));
     markdown.push_str(&format!(
+        "- Child crates detected: `{}`\n",
+        diagnostics.manifest.child_crate_count()
+    ));
+    markdown.push_str(&format!(
         "- Manifests inspected: `{}`\n",
         diagnostics.manifest.manifest_count()
     ));
@@ -42,21 +46,33 @@ pub(crate) fn write_summary(
     ));
     markdown.push_str(&format!("- Errors: `{}`\n", selected.error_count()));
     markdown.push_str(&format!("- Warnings: `{}`\n", selected.warning_count()));
+    markdown.push_str(&format!(
+        "- Cargo manifest issues: `{}`\n",
+        selected.manifest_issue_count()
+    ));
     if filter_active {
         markdown.push_str(&format!(
             "- Total issues: `{}`\n",
             selected.total_issue_count
         ));
+        markdown.push_str(&format!(
+            "- Total Cargo manifest issues: `{}`\n",
+            diagnostics.manifest.issue_count()
+        ));
     }
     markdown.push_str(&format!(
         "- Fixable issues: `{}`\n",
-        selected
-            .issues
-            .iter()
-            .filter(|issue| issue.repairable)
-            .count()
+        selected.fixable_count()
     ));
-    markdown.push_str(&format!("- Status: **{}**\n\n", selected.status()));
+    markdown.push_str(&format!(
+        "- Manual review required: `{}`\n",
+        selected.manual_review_count()
+    ));
+    markdown.push_str(&format!("- Status: **{}**\n", selected.status()));
+    markdown.push_str(&format!(
+        "- Overall facade status: **{}**\n\n",
+        diagnostics.status()
+    ));
 }
 
 pub(crate) fn write_notes(markdown: &mut String) {
@@ -66,10 +82,10 @@ pub(crate) fn write_notes(markdown: &mut String) {
         "- A facade repository is expected to contain `.git`, `Cargo.toml`, and `crates/`.\n",
     );
     markdown.push_str(
-        "- Child crates are direct directories under `crates/` with their own `Cargo.toml`.\n",
+        "- Child counts exclude facade name collisions. Every discovered manifest is still inspected.\n",
     );
     markdown.push_str(
-        "- Diagnostics are shared by report, status, plan, and fix so all dev commands use the same issue source.\n",
+        "- Status summarizes selected findings. Overall status and repository inventory cover the entire facade.\n",
     );
     markdown.push('\n');
 }

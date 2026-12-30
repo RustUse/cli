@@ -4,10 +4,10 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 
 use super::codes::FacadeIssueCode;
-use super::issue::{FacadeIssue, FacadeIssueSurface, FacadeRepairDescriptor};
+use super::issue::{FacadeIssue, FacadeIssueSeverity, FacadeIssueSurface, FacadeRepairDescriptor};
 use crate::rustuse::template::{
     TemplateFile, TemplateKind, TemplateScope, facade_templates, normalized_contents,
 };
@@ -71,12 +71,18 @@ fn inspect_managed_file(
             );
         },
         Err(error) => {
-            return Err(error).with_context(|| {
-                format!(
-                    "failed to inspect managed file `{}`",
-                    absolute_path.display()
+            issues.push(
+                FacadeIssue::new(
+                    FacadeIssueSeverity::Error,
+                    FacadeIssueCode::ReadManagedFile,
+                    Some(relative_path.to_path_buf()),
+                    format!(
+                        "failed to inspect managed file `{}`: {error}",
+                        relative_path.display()
+                    ),
                 )
-            });
+                .with_surface(FacadeIssueSurface::ManagedFile),
+            );
         },
     }
 

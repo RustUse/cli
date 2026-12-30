@@ -12,7 +12,7 @@ use crate::rustuse::facade::inspect::{FacadeRepositoryReport, inspect_facade_rep
 use crate::rustuse::facade::issue::{
     FacadeIssue, FacadeIssueSeverity, FacadeIssueSurface, FacadeRepairDescriptor,
 };
-use crate::rustuse::facade::layout::MAKEFILE;
+use crate::rustuse::facade::layout::{CARGO_MANIFEST, CRATES_DIR, MAKEFILE};
 use crate::rustuse::facade::manifest::{
     FacadeManifestReport, ManifestFileReport, ManifestIssueSeverity,
     analyze_facade_repository_manifests,
@@ -44,6 +44,8 @@ fn is_managed_repair_path(path: &Path) -> bool {
 
 #[derive(Debug)]
 pub(crate) struct FacadeDiagnostics {
+    // Retain the caller's path for the same link checks as a repair preview.
+    pub(super) input_root: PathBuf,
     pub(crate) facade: FacadeInfo,
     pub(crate) manifest: FacadeManifestReport,
     pub(crate) repository: FacadeRepositoryReport,
@@ -72,7 +74,7 @@ pub(crate) struct FacadeChildCrateRow {
 impl FacadeDiagnostics {
     pub(crate) fn inspect(root: &Path) -> Result<Self> {
         let facade = discover_facade(root)?;
-        let manifest = analyze_facade_repository_manifests(&facade.root, &facade.name)?;
+        let manifest = analyze_facade_repository_manifests(&facade);
         let repository = inspect_facade_repository(&facade);
         let github_workflows = inspect_github_workflows(&facade.root);
         let gitlab = inspect_gitlab(&facade.root);
@@ -82,6 +84,7 @@ impl FacadeDiagnostics {
             inspect_non_standard_paths(&facade.root, FACADE_NON_STANDARD_PATHS);
 
         let mut diagnostics = Self {
+            input_root: root.to_path_buf(),
             facade,
             manifest,
             repository,
@@ -145,7 +148,9 @@ impl FacadeDiagnostics {
 
                 FacadeChildCrateRow {
                     kind: crate_info.kind,
-                    crate_name: crate_info.name.clone(),
+                    crate_name: manifest_report
+                        .and_then(|r| r.package_name.clone())
+                        .unwrap_or(crate_info.name.clone()),
                     manifest_path: relative_manifest_path,
                     readme_present: crate_info.readme_present(),
                     lib_present: crate_info.lib_present(),
@@ -272,6 +277,7 @@ impl FacadeDiagnostics {
             .surface
             .iter()
             .map(|check| PathBuf::from(check.path.as_str()))
+            .chain([PathBuf::from(CARGO_MANIFEST), PathBuf::from(CRATES_DIR)])
             .chain(
                 self.release
                     .surface
@@ -330,19 +336,23 @@ impl FacadeDiagnostics {
 
     fn collect_crate_documentation_issues(&mut self) {
         let documentation_issues = self
-            .facade
-            .crate_manifest_paths
+            .manifest
+            .manifests
             .iter()
-            .flat_map(|manifest_path| {
-                let crate_info = FacadeCrateInfo::from_manifest(&self.facade, manifest_path);
+            .filter(|report| report.has_package)
+            .flat_map(|report| {
+                let path = self.facade.root.join(&report.path);
+                let crate_info = FacadeCrateInfo::from_manifest(&self.facade, &path);
+                let name = report.package_name.as_deref().unwrap_or(&crate_info.name);
 
                 let mut issues = Vec::new();
 
-                if !crate_info.readme_present() {
+                // The repository surface already owns the root README.
+                if crate_info.kind == FacadeCrateKind::Child && !crate_info.readme_present() {
                     issues.push((
                         FacadeIssueCode::MissingPackageReadmeFile,
                         crate_info.readme_path.clone(),
-                        format!("Add `README.md` for crate `{}`.", crate_info.name),
+                        format!("Add `README.md` for crate `{name}`."),
                         None,
                     ));
                 }
@@ -351,7 +361,7 @@ impl FacadeDiagnostics {
                     issues.push((
                         FacadeIssueCode::MissingCrateLib,
                         crate_info.lib_path.clone(),
-                        format!("Add `src/lib.rs` for crate `{}`.", crate_info.name),
+                        format!("Add `src/lib.rs` for crate `{name}`."),
                         None,
                     ));
                 }
@@ -449,7 +459,14 @@ impl FacadeDiagnostics {
             .release
             .ci_surface
             .iter()
-            .filter(|check| !check.present)
+            .filter(|check| {
+                !check.present
+                    && !self
+                        .release
+                        .surface
+                        .iter()
+                        .any(|item| item.path == check.path)
+            })
             .map(|check| {
                 (
                     self.facade.root.join(check.path.as_str()),

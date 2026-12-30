@@ -13,7 +13,7 @@ pub(crate) fn write_child_crates(markdown: &mut String, diagnostics: &FacadeDiag
     }
 
     markdown.push_str(
-        "| Kind | Crate | Manifest | README | lib.rs | prelude.rs | Docs | Manifest | Issues | Notes |\n",
+        "| Kind | Crate | Manifest | README | lib.rs | prelude.rs | Docs | Overall manifest status | Total issues | Notes |\n",
     );
     markdown.push_str("|---|---|---|---:|---:|---:|---|---|---:|---|\n");
 

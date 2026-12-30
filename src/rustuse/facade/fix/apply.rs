@@ -16,21 +16,7 @@ pub(super) fn apply_plan(
     plan: &FacadeFixPlan,
     mode: FixMode,
 ) -> Result<FacadeFixSummary> {
-    let mut paths = HashSet::new();
-    for change in &plan.changes {
-        ensure!(
-            paths.insert(&change.path),
-            "duplicate repair path `{}`",
-            change.path.display()
-        );
-        ensure!(
-            change.created == change.original_contents.is_none(),
-            "planned repair for `{}` has inconsistent creation state",
-            change.path.display()
-        );
-        verify(dir, &change.path, change.original_contents.as_deref(), mode)?;
-    }
-
+    preflight(dir, plan, mode)?;
     if mode.writes_files() {
         batch::Batch::stage(dir, &plan.changes)?.commit()?;
     }
@@ -50,6 +36,26 @@ pub(super) fn apply_plan(
             })
             .collect(),
     })
+}
+
+/// This check only reads metadata and contents, even for write eligibility.
+pub(super) fn preflight(dir: &Dir, plan: &FacadeFixPlan, mode: FixMode) -> Result<()> {
+    let mut paths = HashSet::new();
+    for change in &plan.changes {
+        ensure!(
+            paths.insert(&change.path),
+            "duplicate repair path `{}`",
+            change.path.display()
+        );
+        ensure!(
+            change.created == change.original_contents.is_none(),
+            "planned repair for `{}` has inconsistent creation state",
+            change.path.display()
+        );
+        verify(dir, &change.path, change.original_contents.as_deref(), mode)?;
+    }
+
+    Ok(())
 }
 
 /// Verify both presence and exact bytes. In particular a dangling symlink

@@ -47,7 +47,7 @@ impl std::fmt::Display for FacadeStatus {
 pub(crate) struct FacadeInfo {
     pub(crate) root: PathBuf,
     pub(crate) name: String,
-    pub(crate) git_dir: PathBuf,
+    has_git: bool,
     pub(crate) manifest_path: PathBuf,
     pub(crate) crates_dir: PathBuf,
     pub(crate) crate_manifest_paths: Vec<PathBuf>,
@@ -62,7 +62,7 @@ impl FacadeInfo {
         let root = root.into();
 
         Self {
-            git_dir: root.join(".git"),
+            has_git: crate::rustuse::adapter::git::has_git_metadata(&root),
             manifest_path: root.join("Cargo.toml"),
             crates_dir: root.join("crates"),
             root,
@@ -72,7 +72,7 @@ impl FacadeInfo {
     }
 
     pub(crate) fn has_git(&self) -> bool {
-        self.git_dir.is_dir()
+        self.has_git
     }
 
     pub(crate) fn has_manifest(&self) -> bool {

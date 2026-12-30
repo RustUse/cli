@@ -110,7 +110,7 @@ pub(crate) struct DiagnosticFilterArgs {
     #[arg(long = "severity", value_name = "SEVERITY")]
     minimum_severity: Option<FacadeIssueSeverity>,
 
-    /// Include only issues with a deterministic repair descriptor.
+    /// Include only issues eligible for automatic repair with --all.
     #[arg(long)]
     fixable: bool,
 }
