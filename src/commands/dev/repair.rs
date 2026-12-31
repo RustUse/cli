@@ -57,10 +57,12 @@ impl RepairChoice {
     }
 }
 
-/// Repair supported issues in one RustUse facade repository.
+/// Preview repairs across a fleet or repair a single facade.
 #[derive(Debug, Args)]
 pub struct DevRepairArgs {
-    /// Path to the facade repository.
+    #[arg(from_global)]
+    fleet: bool,
+    /// Path to a facade repository or fleet root.
     #[arg(default_value = ".", value_name = "PATH")]
     pub path: PathBuf,
 
@@ -95,7 +97,7 @@ pub struct DevRepairArgs {
     #[arg(long, value_name = "FILE", action = ArgAction::Append)]
     pub(crate) replace_managed: Vec<ManagedFileName>,
 
-    /// Write the planned repairs.
+    /// Write the planned repairs for one facade only. Incompatible with --fleet.
     ///
     /// Without this flag, the command performs a dry run.
     #[arg(long)]
@@ -107,6 +109,7 @@ impl DevRepairArgs {
     pub(crate) fn interactive(path: PathBuf) -> Self {
         Self {
             path,
+            fleet: false,
             all: false,
             codes: Vec::new(),
             groups: Vec::new(),
@@ -122,10 +125,28 @@ pub(super) fn run(
     output: Output,
     interaction: Interaction,
 ) -> Result<()> {
+    if args.fleet && (args.write || !args.replace_managed.is_empty()) {
+        return output.result(
+            command,
+            Err(anyhow::anyhow!(
+                "--fleet is preview only. --write and --replace-managed require one facade"
+            )),
+        );
+    }
     let options = output.result(
         command,
         resolve_options(&args, command, interaction, select_targets_interactively),
     )?;
+    if args.fleet {
+        return crate::rustuse::fleet::run(
+            command,
+            &args.path,
+            &Default::default(),
+            None,
+            Some(&options.targets),
+            output,
+        );
+    }
     let result = output.result(command, repair_engine::run(&args.path, options))?;
     result.render(command, output)
 }
@@ -166,7 +187,11 @@ fn resolve_options(
         interaction.require(
             command,
             "a repair selector",
-            "Use --all, --code, --group or --replace-managed",
+            if args.fleet {
+                "Use --all, --code or --group"
+            } else {
+                "Use --all, --code, --group or --replace-managed"
+            },
         )?;
         for target in prompt(mode)? {
             options = options.with_target(target);
@@ -233,6 +258,7 @@ mod tests {
     fn all_resolves_to_an_explicit_all_selection() {
         let args = DevRepairArgs {
             path: PathBuf::from("."),
+            fleet: false,
             all: true,
             codes: Vec::new(),
             groups: Vec::new(),

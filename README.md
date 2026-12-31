@@ -123,12 +123,14 @@ rustuse catalog search <query> [--limit <count>]
 ### Maintainer tools
 
 ```bash
-rustuse dev inspect [path]
-rustuse dev check [path] [--kind auto|facade] [--deny-warnings]
+rustuse dev inspect [path] [--fleet]
+rustuse dev check [path] [--fleet] [--kind auto|facade] [--deny-warnings]
 rustuse dev report [path] [--output <path>]
 rustuse dev report [path] --fleet [--output <path>]
 rustuse dev fix [path]
 rustuse dev fix [path] --all
+rustuse dev fix [path] --fleet --all
+rustuse dev repair [path] --fleet --group <group>
 rustuse dev fix [path] --all --write
 rustuse dev repair [path] --group <group> [--write]
 ```
@@ -183,7 +185,7 @@ Available global flags:
 - `--json` emits a JSON record on stdout. Shell completions, help and version output remain plain text. Argument parsing errors go to stderr.
 - `--yes` skips prompts. Required commands and repair selectors must still be supplied.
 - `--non-interactive` disables prompts and fails when required input has no default.
-- `--fleet` selects a fleet for `dev report`. Other commands reject this flag before doing any work.
+- `--fleet` selects a directory of repositories for `dev inspect`, `dev check`, `dev report`, `dev fix` and `dev repair`. Fleet repairs are preview-only.
 
 Guided menus and repair prompts require an interactive terminal.
 Supply an explicit command and any required selectors when using `--yes`,
@@ -439,6 +441,66 @@ A facade report may include:
 - CI and release surfaces
 - documentation surfaces
 - recommended actions
+
+### Inspect, validate and preview a fleet
+
+Run from the directory containing the repositories. From inside the CLI
+repository, use `..` as the fleet path. Both binaries accept the same flags.
+
+```bash
+rustuse dev inspect . --fleet
+rustuse --json dev check . --fleet --severity error
+rustuse dev check . --fleet --deny-warnings
+rustuse dev fix . --fleet --all
+rustuse dev repair . --fleet --group workspace-shape
+cargo rustuse --json dev fix . --fleet --group facade-wiring
+rustuse dev repair . --fleet --code missing-docs-rs-all-features
+```
+
+Inspect, check and report accept repeatable `--code` and `--bucket` filters,
+a minimum `--severity` and `--fixable`. Values within a filter are alternatives.
+Different filters must all match. Check accepts `--kind auto`. An explicit
+`--kind facade` conflicts with fleet mode. `ci check` stays single-facade.
+
+Inspection succeeds with completed findings. Check exits 1 for selected
+errors, denied selected warnings or an empty fleet. Missing supporting
+repositories affect overall inventory status but do not add synthetic
+findings to validation. An unreadable fleet root fails immediately. A
+failed repository inspection leaves the other results available, marks
+the scan incomplete and exits 1 even with filters. Direct linked aliases
+and Windows reparse points are skipped. Linked crate directories, manifests
+and managed inputs inside a facade prevent inspection of that facade.
+
+Fix and repair only preview changes. Use `--all` alone or combine repeatable
+`--code` and `--group` selectors. A terminal can prompt for groups. Automation
+requires explicit selection. Fleet mode rejects `--write` and
+`--replace-managed` before scanning, including with `--yes`. No preview
+stages changes, runs Cargo, initializes repositories or migrates layouts.
+Only report writes Markdown, including when using its default destination.
+
+**Reading fleet JSON**
+
+- `repositories` retains the expected supporting repository count.
+  `present_repositories` counts present supporting repositories and discovered
+  facade directories, including those that failed inspection. `facades`
+  counts successfully inspected facades. Unrelated directories are ignored.
+- `selected_status` covers matching findings. `overall_status` also includes
+  unfiltered findings and inventory warnings. Check adds `passed`.
+  Inspect, check and previews provide ordered `results` with per-facade
+  counts, architecture and issues. A legacy virtual workspace with a matching
+  nested facade is a migration candidate. Review incomplete and invalid roots
+  separately. Report retains its numeric `issues` field.
+- `complete`, `failures` and `skipped_links` describe scan coverage.
+  A blocked plan includes a reason in `results[].blocked`. A planning I/O
+  failure sets `planning_failure` and makes the preview incomplete. A known
+  policy block or a manual finding alone does not fail a completed preview.
+- Preview diagnostics cover the full inventory. `supported` indicates a repair
+  descriptor, `fixable` means the default batch passes preflight and `planned`
+  identifies edits in the requested selection. Review `plan.skipped` for
+  withheld changes. `files_changed` includes both `files_modified` and
+  `new_files`. Actual `files_written` and `files_created` remain zero.
+  `--quiet` suppresses human output while preserving exit status.
+  `--verbose` sends extra details to stderr.
 
 ### Generate a fleet report
 

@@ -33,15 +33,15 @@ impl FacadeFixStatus {
 }
 
 #[derive(Debug, Serialize)]
-struct FacadeFixResponse<'a> {
+pub(crate) struct FacadeFixResponse<'a> {
     command: &'static str,
     status: &'static str,
     root: &'a Path,
     mode: &'static str,
     files_inspected: usize,
-    files_changed: usize,
+    pub(crate) files_changed: usize,
     files_written: usize,
-    new_files: usize,
+    pub(crate) new_files: usize,
     files_created: usize,
     files_unchanged: usize,
     issues_selected: usize,
@@ -57,10 +57,10 @@ struct FacadeFixSourceIssueResponse<'a> {
 }
 
 impl RepairResult {
-    pub(crate) fn render(&self, command: &'static str, output: Output) -> Result<()> {
+    pub(crate) fn response(&self, command: &'static str) -> FacadeFixResponse<'_> {
         let plan = &self.plan;
         let summary = &self.summary;
-        let response = FacadeFixResponse {
+        FacadeFixResponse {
             command,
             status: summary_status(plan, summary).as_str(),
             root: &plan.root,
@@ -82,8 +82,11 @@ impl RepairResult {
                 .collect(),
             skipped: &plan.skipped,
             changes: &summary.changes,
-        };
+        }
+    }
 
+    pub(crate) fn render(&self, command: &'static str, output: Output) -> Result<()> {
+        let response = self.response(command);
         if output.is_json() {
             output.json(&response)
         } else {
@@ -93,7 +96,7 @@ impl RepairResult {
 }
 
 impl FacadeFixResponse<'_> {
-    fn write_text(&self, output: Output) -> Result<()> {
+    pub(crate) fn write_text(&self, output: Output) -> Result<()> {
         output.line(format!(
             "RustUse {} - root: {}",
             self.command,

@@ -20,19 +20,19 @@ pub struct DevArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum DevCommands {
-    /// Validate a facade. Fail on selected errors or denied warnings.
+    /// Validate a facade or fleet. Fail on selected errors or denied warnings.
     Check(diagnostics::CheckArgs),
 
-    /// Preview or write selected facade repairs. Equivalent to dev repair.
+    /// Preview facade or fleet repairs. Write only for one facade. Equivalent to dev repair.
     Fix(repair::DevRepairArgs),
 
-    /// Show facade findings without failing on diagnostic errors.
+    /// Show facade or fleet findings without failing on diagnostic errors.
     Inspect(diagnostics::InspectArgs),
 
     #[command(hide = true, about = unavailable::NEW)]
     New(unavailable::ReservedArgs),
 
-    /// Preview or write selected facade repairs. Equivalent to dev fix.
+    /// Preview facade or fleet repairs. Write only for one facade. Equivalent to dev fix.
     Repair(repair::DevRepairArgs),
 
     /// Generate a RustUse development report.
@@ -79,7 +79,11 @@ pub(crate) fn run(args: DevArgs, output: Output, interaction: Interaction) -> Re
         },
         DevCommands::Inspect(args) => diagnostics::inspect(name, args, output),
         DevCommands::New(_) => unavailable::reject(name, unavailable::NEW, output),
-        DevCommands::Report(args) => output.result(name, report::run(args, output)),
+        DevCommands::Report(args) => {
+            let complete = output.result(name, report::run(args, output))?;
+            anyhow::ensure!(complete, "fleet report is incomplete");
+            Ok(())
+        },
         DevCommands::Setup(_) => unavailable::reject(name, unavailable::SETUP, output),
     }
 }

@@ -14,7 +14,8 @@ pub(crate) fn generate_report(
     destination: Option<&Path>,
     filter: &IssueFilter,
     output: Output,
-) -> Result<()> {
+) -> Result<bool> {
+    let mut complete = true;
     let subject_name = subject.as_str();
 
     match subject {
@@ -30,6 +31,7 @@ pub(crate) fn generate_report(
         },
         ReportSubject::Fleet => {
             let diagnostics = FleetDiagnostics::inspect(path)?;
+            complete = diagnostics.failures.is_empty();
 
             crate::rustuse::fleet::report::generate_markdown_report(
                 &diagnostics,
@@ -39,5 +41,6 @@ pub(crate) fn generate_report(
             )
         },
     }
-    .with_context(|| format!("failed to generate {subject_name} report"))
+    .with_context(|| format!("failed to generate {subject_name} report"))?;
+    Ok(complete)
 }

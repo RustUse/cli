@@ -5,35 +5,79 @@ use std::path::Path;
 use crate::rustuse::facade::codes::FacadeIssueCode;
 use crate::rustuse::facade::manifest::{FacadeManifestReport, ManifestKind};
 
-pub(crate) fn facade_version(report: &FacadeManifestReport) -> Option<&str> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum Architecture {
+    RootPackage,
+    LegacyVirtual,
+    Incomplete,
+    Invalid,
+}
+
+pub(super) fn architecture(report: &FacadeManifestReport) -> Architecture {
+    use FacadeIssueCode::*;
+    let Some(root) = report
+        .manifests
+        .iter()
+        .find(|m| m.kind == ManifestKind::WorkspaceRoot && m.present)
+    else {
+        return Architecture::Incomplete;
+    };
     let name = report.facade_name.as_str();
+    if root
+        .issues
+        .iter()
+        .any(|i| matches!(i.code, ReadManifest | ParseManifest | InvalidManifest))
+    {
+        return Architecture::Invalid;
+    }
+    if root.has_package {
+        return if root.package_name.as_deref() == Some(name)
+            && !report
+                .manifests
+                .iter()
+                .flat_map(|m| &m.issues)
+                .any(|issue| issue.code == FacadeChildNameCollision)
+        {
+            Architecture::RootPackage
+        } else {
+            Architecture::Invalid
+        };
+    }
+    let legacy = Path::new("crates").join(name).join("Cargo.toml");
+    if root.issues.iter().any(|i| i.code == MissingPackage)
+        && !root.issues.iter().any(|i| i.code == MissingWorkspace)
+        && report
+            .manifests
+            .iter()
+            .any(|m| m.path == legacy && m.package_name.as_deref() == Some(name))
+    {
+        Architecture::LegacyVirtual
+    } else {
+        Architecture::Incomplete
+    }
+}
+
+pub(crate) fn facade_version(report: &FacadeManifestReport) -> Option<&str> {
     let root = report
         .manifests
         .iter()
         .find(|m| m.kind == ManifestKind::WorkspaceRoot)?;
+    let name = report.facade_name.as_str();
     if root.has_package {
         return root
             .package_version
             .as_deref()
             .filter(|_| root.package_name.as_deref() == Some(name));
     }
-    // Only a virtual workspace may supply a legacy nested facade version.
-    if !root
-        .issues
-        .iter()
-        .any(|issue| issue.code == FacadeIssueCode::MissingPackage)
-        || root
-            .issues
-            .iter()
-            .any(|issue| issue.code == FacadeIssueCode::MissingWorkspace)
-    {
+    if architecture(report) != Architecture::LegacyVirtual {
         return None;
     }
     let legacy = Path::new("crates").join(name).join("Cargo.toml");
     report
         .manifests
         .iter()
-        .find(|m| m.path == legacy && m.package_name.as_deref() == Some(name))?
+        .find(|m| m.path == legacy)?
         .package_version
         .as_deref()
 }

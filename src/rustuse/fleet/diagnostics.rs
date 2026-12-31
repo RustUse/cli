@@ -10,30 +10,54 @@ use crate::rustuse::fleet::inspect::{display_name, inspect_facades};
 pub(crate) struct FleetDiagnostics {
     pub(crate) fleet: PathBuf,
     pub(crate) name: String,
+    pub(crate) failures: Vec<super::inspect::Failure>,
+    pub(crate) skipped_links: Vec<PathBuf>,
     pub(crate) repos: Vec<FleetRepoEntry>,
     pub(crate) facade_diagnostics: Vec<FacadeDiagnostics>,
 }
 
 impl FleetDiagnostics {
     pub(crate) fn inspect(path: &Path) -> Result<Self> {
+        if let Some(meta) = super::discover::metadata(path)? {
+            anyhow::ensure!(
+                !super::discover::linked(&meta),
+                "linked fleet root {}",
+                path.display()
+            );
+        }
         let fleet = std::fs::canonicalize(path)
             .with_context(|| format!("failed to resolve fleet `{}`", path.display()))?;
+        let mut result = inspect_facades(&fleet)?;
+        let repos = discover_fleet_repos(&fleet, &mut result);
+        result.skipped_links.sort();
         Ok(Self {
+            failures: result.failures,
+            skipped_links: result.skipped_links,
             name: display_name(&fleet).to_owned(),
-            repos: discover_fleet_repos(&fleet),
-            facade_diagnostics: inspect_facades(&fleet)?,
+            repos,
+            facade_diagnostics: result.facades,
             fleet,
         })
     }
 
     pub(crate) fn status(&self) -> &'static str {
-        if self.error_count() > 0 {
+        if !self.failures.is_empty() || self.error_count() > 0 {
             "error"
         } else if self.has_warning() {
             "warning"
         } else {
             "ok"
         }
+    }
+
+    pub(crate) fn present_repositories(&self) -> usize {
+        self.repos.len() - self.missing_fleet_repo_count()
+            + self.facade_count()
+            + self
+                .failures
+                .iter()
+                .filter(|f| f.stage == "inspection")
+                .count()
     }
 
     pub(crate) fn facade_count(&self) -> usize {

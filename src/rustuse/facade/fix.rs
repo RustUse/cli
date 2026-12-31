@@ -25,14 +25,36 @@ pub(crate) use model::{
 /// Only advertise edits in a viable default batch. Inspection must still
 /// report every finding if the root or plan is unsafe for automatic repair.
 pub(crate) fn repairable_issues(diagnostics: &FacadeDiagnostics) -> BTreeSet<usize> {
-    let eligible = || -> Result<_> {
-        let dir = guard::validate_snapshot(diagnostics)?;
-        let (plan, planned) = plan::evaluate(diagnostics, &FacadeFixOptions::new(FixMode::DryRun))?;
-        apply::preflight(&dir, &plan, FixMode::Write)?;
-        Ok(planned)
-    };
-    eligible().unwrap_or_default()
+    preview(diagnostics, &[])
+        .map(|(_, indices)| indices)
+        .unwrap_or_default()
 }
+
+/// Recheck the exact snapshot and destinations. Write eligibility checks read
+/// permissions and bytes only. This entry point never calls the batch executor.
+pub(crate) fn preview(
+    diagnostics: &FacadeDiagnostics,
+    targets: &[FacadeFixTarget],
+) -> Result<(RepairResult, BTreeSet<usize>)> {
+    let dir = guard::validate_snapshot(diagnostics)?;
+    let options = FacadeFixOptions {
+        mode: FixMode::DryRun,
+        targets: targets.to_vec(),
+    };
+    let (plan, planned) = plan::evaluate(diagnostics, &options)?;
+    apply::preflight(&dir, &plan, FixMode::Write)?;
+    let summary = apply::summarize(&plan, FixMode::DryRun);
+    Ok((
+        RepairResult {
+            mode: FixMode::DryRun,
+            plan,
+            summary,
+        },
+        planned,
+    ))
+}
+
+pub(crate) use render::FacadeFixResponse;
 
 /// The caller chooses how to present the result after planning or application.
 pub(crate) struct RepairResult {

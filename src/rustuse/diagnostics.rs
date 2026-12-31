@@ -47,6 +47,7 @@ pub(crate) enum DiagnosticSurface {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DiagnosticIssueRef<'a> {
+    pub(crate) index: usize,
     pub(crate) code: FacadeIssueCode,
     pub(crate) severity: FacadeIssueSeverity,
     pub(crate) message: &'a str,
@@ -57,8 +58,14 @@ pub(crate) struct DiagnosticIssueRef<'a> {
 }
 
 impl<'a> DiagnosticIssueRef<'a> {
-    fn from_facade(facade_name: &'a str, issue: &'a FacadeIssue, repairable: bool) -> Self {
+    fn from_facade(
+        index: usize,
+        facade_name: &'a str,
+        issue: &'a FacadeIssue,
+        repairable: bool,
+    ) -> Self {
         Self {
+            index,
             code: issue.code,
             severity: issue.severity,
             message: &issue.message,
@@ -86,26 +93,28 @@ pub(crate) struct FilteredDiagnostics<'a> {
 
 impl<'a> FilteredDiagnostics<'a> {
     pub(crate) fn from_facade(diagnostics: &'a FacadeDiagnostics, filter: &IssueFilter) -> Self {
-        Self::select(std::iter::once(diagnostics), filter)
+        Self::select(std::iter::once(diagnostics), filter, repairable_issues)
     }
 
     pub(crate) fn from_fleet(diagnostics: &'a FleetDiagnostics, filter: &IssueFilter) -> Self {
-        Self::select(&diagnostics.facade_diagnostics, filter)
+        Self::select(&diagnostics.facade_diagnostics, filter, repairable_issues)
     }
 
-    fn select(
+    pub(crate) fn select(
         facades: impl IntoIterator<Item = &'a FacadeDiagnostics>,
         filter: &IssueFilter,
+        mut eligible: impl FnMut(&FacadeDiagnostics) -> BTreeSet<usize>,
     ) -> Self {
         let mut issues = Vec::new();
         let mut total_issue_count = 0;
         for facade in facades {
             total_issue_count += facade.issues.len();
-            let planned = repairable_issues(facade);
+            let planned = eligible(facade);
             for (index, issue) in facade.issues.iter().enumerate() {
                 let repairable = planned.contains(&index);
                 if filter.matches(issue.code, issue.severity, repairable) {
                     issues.push(DiagnosticIssueRef::from_facade(
+                        index,
                         &facade.facade.name,
                         issue,
                         repairable,

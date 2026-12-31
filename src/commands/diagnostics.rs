@@ -14,7 +14,9 @@ use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
 
 #[derive(Debug, Args)]
 pub(crate) struct InspectArgs {
-    /// Path to one facade repository.
+    #[arg(from_global)]
+    fleet: bool,
+    /// Path to one facade or a fleet root with --fleet.
     #[arg(default_value = ".", value_name = "PATH")]
     pub path: PathBuf,
 
@@ -26,6 +28,7 @@ impl InspectArgs {
     pub(super) fn new(path: PathBuf) -> Self {
         Self {
             path,
+            fleet: false,
             filter: DiagnosticFilterArgs::default(),
         }
     }
@@ -109,6 +112,22 @@ fn run(
     check: Option<(CheckKind, bool)>,
     output: Output,
 ) -> Result<()> {
+    if target.fleet {
+        if matches!(check, Some((CheckKind::Facade, _))) {
+            return output.result(
+                command,
+                Err(anyhow::anyhow!("--kind facade conflicts with --fleet")),
+            );
+        }
+        return crate::rustuse::fleet::run(
+            command,
+            &target.path,
+            &target.filter.issue_filter(),
+            check.map(|(_, deny)| deny),
+            None,
+            output,
+        );
+    }
     let diagnostics = output.result(command, FacadeDiagnostics::inspect(&target.path))?;
     let selected = FilteredDiagnostics::from_facade(&diagnostics, &target.filter.issue_filter());
     let errors = selected.error_count();

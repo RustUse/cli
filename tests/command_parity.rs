@@ -246,7 +246,7 @@ fn equivalent_repairs_keep_the_invoked_name_and_require_explicit_write() {
 }
 
 #[test]
-fn fleet_flag_is_report_only_in_every_position() {
+fn fleet_flag_is_scoped_to_maintainer_workflows_in_every_position() {
     let project = TempProject::root_with_facade("demo");
     let root = project.path().join("use-demo");
     let source = fs::read(root.join("Cargo.toml")).unwrap();
@@ -266,12 +266,15 @@ fn fleet_flag_is_report_only_in_every_position() {
                 let response = entry.json(&root, &flags, 1);
                 assert_eq!(response["command"], format!("dev {command}"));
                 assert_eq!(response["status"], "error");
-                assert!(response["message"].as_str().unwrap().contains("dev report"));
+                assert!(
+                    response["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("preview only")
+                );
             }
         }
         for args in [
-            vec!["dev", "check"],
-            vec!["dev", "inspect"],
             vec!["ci", "check"],
             vec!["dev"],
             vec!["init"],

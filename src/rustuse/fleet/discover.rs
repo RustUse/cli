@@ -1,5 +1,6 @@
 //! Discovery helpers for a local `RustUse` fleet.
 
+use super::inspect::{Failure, Inspection};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -17,56 +18,91 @@ const FLEET_REPOS: &[&str] = &[
     "rustuse",
 ];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub(crate) struct FleetRepoEntry {
     pub(crate) name: &'static str,
     pub(crate) present: bool,
     pub(crate) has_git: bool,
 }
 
-pub(crate) fn discover_fleet_repos(fleet: &Path) -> Vec<FleetRepoEntry> {
+pub(super) fn discover_fleet_repos(fleet: &Path, result: &mut Inspection) -> Vec<FleetRepoEntry> {
     FLEET_REPOS
         .iter()
-        .map(|name| discover_fleet_repo(fleet, name))
+        .map(|name| {
+            let path = fleet.join(name);
+            let present = match metadata(&path) {
+                Ok(Some(m)) if linked(&m) => {
+                    result.skipped_links.push(path.clone());
+                    false
+                },
+                Ok(meta) => meta.is_some_and(|m| m.is_dir()),
+                Err(error) => {
+                    result.failures.push(Failure {
+                        path: path.clone(),
+                        stage: "inventory",
+                        message: format!("{error:#}"),
+                    });
+                    false
+                },
+            };
+            FleetRepoEntry {
+                name,
+                present,
+                has_git: present && has_git_metadata(&path),
+            }
+        })
         .collect()
 }
 
-fn discover_fleet_repo(fleet: &Path, name: &'static str) -> FleetRepoEntry {
-    let path = fleet.join(name);
+pub(super) fn linked(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    meta.is_symlink()
+}
 
-    FleetRepoEntry {
-        name,
-        present: path.is_dir(),
-        has_git: has_git_metadata(&path),
+pub(super) fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(m) => Ok(Some(m)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("cannot inspect {}", path.display())),
     }
 }
 
-/// Only inspect direct repositories. A linked alias would duplicate an
-/// inventory row or bring a repository outside the fleet into the totals.
-pub(crate) fn discover_facades(fleet: &Path) -> Result<Vec<PathBuf>> {
-    let mut facades = Vec::new();
+/// A direct, non-linked directory has only one name in this inventory.
+pub(super) fn discover_facades(fleet: &Path, result: &mut Inspection) -> Result<Vec<PathBuf>> {
+    let mut paths = std::collections::BTreeSet::new();
     for entry in fs::read_dir(fleet)
-        .with_context(|| format!("failed to read fleet directory `{}`", fleet.display()))?
+        .with_context(|| format!("failed to read fleet directory {}", fleet.display()))?
     {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name
-            .to_str()
-            .and_then(|n| n.strip_prefix("use-"))
-            .is_none_or(str::is_empty)
-            || !entry.file_type()?.is_dir()
-        {
-            continue;
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            if entry.metadata()?.file_attributes() & 0x400 != 0 {
-                continue;
+        let mut path = fleet.to_owned();
+        let visit = || -> Result<()> {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_str().context("non-UTF-8 fleet entry")?;
+            if name.strip_prefix("use-").is_none_or(str::is_empty) {
+                return Ok(());
             }
+            path = entry.path();
+            let meta = entry.metadata()?;
+            if linked(&meta) {
+                result.skipped_links.push(path.clone());
+            } else if meta.is_dir() {
+                paths.insert(path.clone());
+            }
+            Ok(())
+        };
+        if let Err(error) = visit() {
+            result.failures.push(Failure {
+                path,
+                stage: "discovery",
+                message: format!("{error:#}"),
+            });
         }
-        facades.push(entry.path());
     }
-    facades.sort();
-    Ok(facades)
+    Ok(paths.into_iter().collect())
 }

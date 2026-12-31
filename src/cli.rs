@@ -53,7 +53,7 @@ pub(crate) struct Cli {
     #[arg(
         long,
         global = true,
-        help = "Report on a directory of RustUse facades (dev report only)."
+        help = "Use a fleet directory for dev inspect, check, report, fix or repair (preview only)."
     )]
     pub fleet: bool,
 
