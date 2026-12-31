@@ -22,7 +22,7 @@ const FLEET_REPORT_FILE_NAME: &str = "rustuse-fleet-report.md";
 const TOP_FACADE_OFFENDER_LIMIT: usize = 15;
 const TOP_MANIFEST_OFFENDER_LIMIT: usize = 15;
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 struct FleetReportResponse<'a> {
     complete: bool,
     failures: &'a [super::inspect::Failure],
