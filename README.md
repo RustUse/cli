@@ -567,6 +567,50 @@ partial completion and operational failures exit 1. Parser errors exit 2.
   `--quiet` suppresses human output while preserving exit status.
   `--verbose` sends extra details to stderr.
 
+### Qualify a fleet preview
+
+Use `--qualify` on a fleet fix or repair preview to inspect changes without
+refreshing tracking references. Both entry points use the same planner.
+Use a new filename outside the fleet for each baseline to avoid overwriting
+previous evidence. In Windows PowerShell 5.1 use `Set-Content -Encoding UTF8`
+for JSON instead of the default UTF-16 redirection.
+
+```sh
+rustuse --json dev repair . --fleet --repo use-demo --code missing-managed-file --qualify
+rustuse dev fix . --fleet --repo use-demo --code missing-managed-file --baseline before.json
+```
+
+Save the first command's complete JSON stdout as `before.json`. The second
+command implies `--qualify` and compares a fresh preview with the saved
+one. Both flags conflict with `--write`. Baselines must be regular UTF-8
+files up to 64 MiB, with an optional BOM. The schema, canonical fleet root,
+selected repository names and repair selectors must match. Treat reports as
+private because they contain absolute paths, local filenames and branch names.
+
+- `qualification.repositories` maps each inspected name to its readiness,
+  selected destinations (create or modify), findings, planned findings and Git
+  observation. Use the existing execution reasons for blocked destinations.
+  A missing or unreadable Git observation has `git: null` and a `git_error`.
+- Git status uses porcelain v2 XY codes with `??` for untracked paths.
+  Renames appear as deletion and addition. Staged and unstaged counts can
+  overlap. Conflicts are counted separately. Ignored files and submodule
+  changes are excluded. Non-UTF-8 status data makes the observation unavailable.
+  An empty changes map describes Git-visible cleanliness only.
+- Detached HEAD has no branch. An unborn branch has no HEAD commit.
+  Upstream and ahead/behind describe locally available tracking data.
+  No fetch runs. Missing counts are unknown.
+- `qualification.comparison` shows added and removed findings, HEAD and branch
+  drift, missing expected changes and unexpected paths. `selected_converged`
+  means no selected edits remain on an unchanged, eligible preview.
+  `matches_expected_status` also requires a clean eligible starting checkout,
+  stable HEAD and branch, the expected untracked additions or unstaged edits,
+  removal of planned findings and no new findings. Inspect the diff and rerun
+  repository tests separately. Status cannot verify file bytes, prove execution
+  order or establish that a repair caused the observed changes.
+- Comparison differences are data. They do not change normal preview exit
+  semantics. Invalid or incompatible baselines fail. Review `complete`,
+  `failures`, `skipped_links` and `execution` before relying on a report.
+
 ### Generate a fleet report
 
 A fleet is a RustUse development directory containing multiple repositories, including `use-*` facade repositories.

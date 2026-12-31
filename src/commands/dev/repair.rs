@@ -67,6 +67,14 @@ pub struct DevRepairArgs {
     /// Exact use-* name in fleet mode. Repeat for a narrower scope.
     #[arg(long = "repo", value_name = "NAME", requires = "fleet")]
     repos: Vec<String>,
+    /// Include local Git status and selected repair destinations in a fleet preview.
+    #[arg(long, requires = "fleet", conflicts_with = "write")]
+    qualify: bool,
+
+    /// Compare against a saved qualified JSON preview. Implies --qualify.
+    #[arg(long, requires = "fleet", conflicts_with = "write", value_name = "FILE")]
+    baseline: Option<PathBuf>,
+
     /// Path to a facade repository or fleet root.
     #[arg(default_value = ".", value_name = "PATH")]
     pub path: PathBuf,
@@ -117,6 +125,8 @@ impl DevRepairArgs {
             fleet: false,
             yes: false,
             repos: Vec::new(),
+            qualify: false,
+            baseline: None,
             all: false,
             codes: Vec::new(),
             groups: Vec::new(),
@@ -165,6 +175,8 @@ pub(super) fn run(
                 names: &args.repos,
                 options: &options,
                 yes: args.yes,
+                qualify: args.qualify || args.baseline.is_some(),
+                baseline: args.baseline.as_deref(),
             }),
             output,
         );
@@ -283,6 +295,8 @@ mod tests {
             fleet: false,
             yes: false,
             repos: Vec::new(),
+            qualify: false,
+            baseline: None,
             all: true,
             codes: Vec::new(),
             groups: Vec::new(),

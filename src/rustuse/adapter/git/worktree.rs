@@ -51,8 +51,9 @@ fn location(root: &Path, arg: &str) -> Result<PathBuf> {
     Ok(Path::new(path).canonicalize()?)
 }
 
-pub(crate) fn inspect(plan: &FacadeFixPlan) -> Result<State> {
-    let root = &plan.root;
+pub(crate) mod report;
+
+fn repository(root: &Path) -> Result<PathBuf> {
     let marker = std::fs::symlink_metadata(root.join(".git")).context("missing Git metadata")?;
     ensure!(
         !crate::rustuse::fleet::discover::linked(&marker),
@@ -85,6 +86,12 @@ pub(crate) fn inspect(plan: &FacadeFixPlan) -> Result<State> {
             "unexpected Git directory"
         );
     }
+    Ok(git_dir)
+}
+
+pub(crate) fn inspect(plan: &FacadeFixPlan) -> Result<State> {
+    let root = &plan.root;
+    let git_dir = repository(root)?;
     let head = read(root, &["rev-parse", "--verify", "HEAD"], &[])?;
     ensure!(
         read(root, &["ls-files", "-u", "-z"], &[])?.is_empty(),

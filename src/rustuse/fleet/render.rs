@@ -81,6 +81,9 @@ impl Response<'_> {
         if let Some(t) = &self.repairs {
             output.line(format!("{}: {} planned findings, {} files to modify, {} new files, {} blocked, {} unchanged, {} written, {} created",t.mode,t.planned_issues,t.files_modified,t.new_files,t.blocked_facades,t.unchanged_facades,t.files_written,t.files_created))?;
         }
+        if let Some(report) = &self.qualification {
+            report.render(output)?;
+        }
         if let Some(e) = &self.execution {
             output.line(format!("execution: {} | {} selected, {} eligible, {} blocked, {} verified, {} failed, {} unattempted",e.status,e.selected,e.eligible,e.blocked,e.verified,e.failed,e.unattempted))?;
             if let Some(reason) = &e.reason {
