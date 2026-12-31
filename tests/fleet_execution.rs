@@ -259,8 +259,8 @@ fn qualification_observes_dirty_paths_without_refreshing_the_index() -> std::io:
         assert_eq!(status["staged"], 1);
         assert_eq!(status["unstaged"], 1);
         assert_eq!(status["untracked"], 1);
-        assert_eq!(status["changes"]["two words"], "AM");
-        assert_eq!(status["changes"]["notes"], "??");
+        assert_eq!(status["changes"]["two words"][0], "AM");
+        assert_eq!(status["changes"]["notes"][0], "??");
         assert_eq!(row["destinations"]["deny.toml"], "create");
         assert_eq!(row["readiness"], "eligible");
         assert_eq!(fs::read(path.join(".git/index"))?, index);

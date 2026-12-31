@@ -15,7 +15,8 @@ pub(crate) struct Status {
     pub unstaged: usize,
     pub untracked: usize,
     pub conflicted: usize,
-    pub changes: BTreeMap<String, String>,
+    pub clean: bool,
+    pub changes: BTreeMap<String, Vec<String>>,
 }
 
 pub(crate) fn observe(root: &Path) -> Result<Status> {
@@ -82,8 +83,12 @@ fn parse(bytes: &[u8]) -> Result<Status> {
             (xy, path)
         };
         ensure!(!path.is_empty(), "empty Git path");
-        let old = status.changes.insert(path.to_owned(), xy.to_owned());
-        ensure!(old.is_none(), "duplicate Git path");
+        // A staged deletion can coexist with an untracked file at the same path.
+        status
+            .changes
+            .entry(path.to_owned())
+            .or_default()
+            .push(xy.to_owned());
     }
     let oid = oid.context("missing Git HEAD")?;
     let branch = branch.context("missing Git branch")?;
@@ -93,6 +98,7 @@ fn parse(bytes: &[u8]) -> Result<Status> {
     if branch != "(detached)" {
         status.branch = Some(branch.to_owned());
     }
+    status.clean = status.changes.is_empty();
     Ok(status)
 }
 
@@ -105,10 +111,22 @@ mod tests {
         let s = parse(b"# branch.oid abc\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +2 -3\x001 MM N... 1 2 3 a b a b\0? x\ny\0u UU N... 1 2 3 4 a b c conflict\0")?;
         assert_eq!((s.ahead, s.behind), (Some(2), Some(3)));
         assert_eq!(s.upstream.as_deref(), Some("origin/main"));
-        assert_eq!((s.staged, s.unstaged, s.untracked, s.conflicted), (1, 1, 1, 1));
-        assert_eq!(s.changes["a b"], "MM");
-        assert_eq!(s.changes["x\ny"], "??");
-        assert_eq!(s.changes["conflict"], "UU");
+        assert_eq!(
+            (s.staged, s.unstaged, s.untracked, s.conflicted),
+            (1, 1, 1, 1)
+        );
+        assert_eq!(s.changes["a b"], ["MM"]);
+        assert_eq!(s.changes["x\ny"], ["??"]);
+        assert_eq!(s.changes["conflict"], ["UU"]);
+        Ok(())
+    }
+
+    #[test]
+    fn staged_deletion_with_untracked_replacement() -> Result<()> {
+        let s = parse(b"# branch.oid abc\0# branch.head main\x001 D. N... 1 2 3 a b x\0? x\0")?;
+        assert_eq!(s.changes["x"], ["D.", "??"]);
+        assert_eq!((s.staged, s.untracked), (1, 1));
+        assert!(!s.clean);
         Ok(())
     }
 

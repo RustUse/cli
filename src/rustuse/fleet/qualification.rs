@@ -84,7 +84,7 @@ impl Snapshot {
             let mut expected = old.changes.clone();
             for (path, action) in &before.destinations {
                 let xy = if action == "create" { "??" } else { ".M" };
-                expected.insert(path.clone(), xy.to_owned());
+                expected.insert(path.clone(), vec![xy.to_owned()]);
             }
             for (path, xy) in &expected {
                 if new.changes.get(path) != Some(xy) {
@@ -246,7 +246,7 @@ impl Report {
                     g.staged, g.unstaged, g.untracked, g.conflicted
                 ))?;
                 for (path, xy) in &g.changes {
-                    output.line(format!("  {xy} {path:?}"))?;
+                    output.line(format!("  {} {path:?}", xy.join(",")))?;
                 }
             } else {
                 output.line(format!("  Git unavailable: {:?}", row.git_error))?;

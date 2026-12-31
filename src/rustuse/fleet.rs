@@ -74,10 +74,8 @@ pub(crate) fn run(
         };
         success = output.result(command, scope.run(&mut response, output))?;
         if scope.request.qualify {
-            response.qualification = Some(output.result(
-                command,
-                qualification::Report::build(&scope, &response),
-            )?);
+            response.qualification =
+                Some(output.result(command, qualification::Report::build(&scope, &response))?);
         }
     }
     response.render(output)?;

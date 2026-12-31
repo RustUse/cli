@@ -72,7 +72,12 @@ pub struct DevRepairArgs {
     qualify: bool,
 
     /// Compare against a saved qualified JSON preview. Implies --qualify.
-    #[arg(long, requires = "fleet", conflicts_with = "write", value_name = "FILE")]
+    #[arg(
+        long,
+        requires = "fleet",
+        conflicts_with = "write",
+        value_name = "FILE"
+    )]
     baseline: Option<PathBuf>,
 
     /// Path to a facade repository or fleet root.

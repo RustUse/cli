@@ -593,7 +593,8 @@ private because they contain absolute paths, local filenames and branch names.
   A missing or unreadable Git observation has `git: null` and a `git_error`.
 - Git status uses porcelain v2 XY codes with `??` for untracked paths.
   Renames appear as deletion and addition. Staged and unstaged counts can
-  overlap. Conflicts are counted separately. Ignored files and submodule
+  overlap. The changes map holds an array of XY codes per path so staged
+  deletions and untracked replacements can coexist. Conflicts are counted separately. Ignored files and submodule
   changes are excluded. Non-UTF-8 status data makes the observation unavailable.
   An empty changes map describes Git-visible cleanliness only.
 - Detached HEAD has no branch. An unborn branch has no HEAD commit.
