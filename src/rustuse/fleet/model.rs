@@ -5,7 +5,6 @@ use super::{
     fix::Preview,
     inspect::Failure,
     manifest::{Architecture, architecture},
-    report::report_status,
 };
 use crate::rustuse::diagnostics::{DiagnosticIssueRef, FilteredDiagnostics};
 use crate::rustuse::facade::fix::FacadeFixResponse;
@@ -39,8 +38,22 @@ pub(super) struct Counts {
     pub overall_status: &'static str,
 }
 
+pub(super) fn report_status(
+    diagnostics: &FleetDiagnostics,
+    selected: &FilteredDiagnostics<'_>,
+    filter_active: bool,
+) -> &'static str {
+    if !diagnostics.failures.is_empty() {
+        "error"
+    } else if filter_active {
+        selected.status()
+    } else {
+        diagnostics.status()
+    }
+}
+
 impl Counts {
-    fn new(
+    pub(super) fn new(
         selection: &FilteredDiagnostics<'_>,
         total_manifest_issues: usize,
         overall_status: &'static str,

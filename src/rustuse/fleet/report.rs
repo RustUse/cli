@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use super::model::{Counts, report_status};
 use anyhow::Result;
 use serde::Serialize;
 
@@ -27,11 +28,11 @@ struct FleetReportResponse<'a> {
     failures: &'a [super::inspect::Failure],
     skipped_links: &'a [PathBuf],
     present_repositories: usize,
-    selected_status: &'static str,
+    #[serde(flatten)]
+    counts: Counts,
     command: &'static str,
     subject: &'static str,
     status: String,
-    overall_status: String,
     root: PathBuf,
     fleet: PathBuf,
     fleet_name: String,
@@ -44,14 +45,6 @@ struct FleetReportResponse<'a> {
     child_crates: usize,
     manifests: usize,
     issues: usize,
-    selected_issues: usize,
-    total_issues: usize,
-    manifest_issues: usize,
-    total_manifest_issues: usize,
-    fixable_issues: usize,
-    manual_review_issues: usize,
-    errors: usize,
-    warnings: usize,
     invalid_categories: usize,
 }
 
@@ -89,12 +82,16 @@ pub(crate) fn generate_markdown_report(
         complete: diagnostics.failures.is_empty(),
         failures: &diagnostics.failures,
         present_repositories: diagnostics.present_repositories(),
-        selected_status: selected.status(),
+        counts: Counts::new(
+            &selected,
+            diagnostics.manifest_issue_count(),
+            diagnostics.status(),
+        ),
         skipped_links: &diagnostics.skipped_links,
         command: "dev report",
         subject: "fleet",
         status: report_status(diagnostics, &selected, filter.is_active()).to_owned(),
-        overall_status: diagnostics.status().to_owned(),
+
         root: diagnostics.fleet.clone(),
         fleet: diagnostics.fleet.clone(),
         fleet_name: diagnostics.name.clone(),
@@ -107,14 +104,6 @@ pub(crate) fn generate_markdown_report(
         child_crates: diagnostics.child_crate_count(),
         manifests: diagnostics.manifest_count(),
         issues: selected.selected_issue_count(),
-        selected_issues: selected.selected_issue_count(),
-        total_issues: selected.total_issue_count,
-        manifest_issues: selected.manifest_issue_count(),
-        total_manifest_issues: diagnostics.manifest_issue_count(),
-        fixable_issues: selected.fixable_count(),
-        manual_review_issues: selected.manual_review_count(),
-        errors: selected.error_count(),
-        warnings: selected.warning_count(),
         invalid_categories: invalid_category_count(&selected.issues),
     };
 
@@ -131,24 +120,30 @@ fn render(output: Output, response: &FleetReportResponse<'_>) -> Result<()> {
         response.fleet.display()
     ))?;
     output.line(format!("status: {}", response.status))?;
-    output.line(format!("overall fleet status: {}", response.overall_status))?;
+    output.line(format!(
+        "overall fleet status: {}",
+        response.counts.overall_status
+    ))?;
     output.line(format!("facades: {}", response.facades))?;
     output.line(format!("child crates: {}", response.child_crates))?;
     output.line(format!("manifests: {}", response.manifests))?;
-    output.line(format!("errors: {}", response.errors))?;
-    output.line(format!("warnings: {}", response.warnings))?;
+    output.line(format!("errors: {}", response.counts.errors))?;
+    output.line(format!("warnings: {}", response.counts.warnings))?;
     output.line(format!(
         "issues: {}/{} selected",
-        response.issues, response.total_issues
+        response.issues, response.counts.total_issues
     ))?;
     output.line(format!(
         "manifest issues: {}/{} selected",
-        response.manifest_issues, response.total_manifest_issues
+        response.counts.manifest_issues, response.counts.total_manifest_issues
     ))?;
-    output.line(format!("fixable issues: {}", response.fixable_issues))?;
+    output.line(format!(
+        "fixable issues: {}",
+        response.counts.fixable_issues
+    ))?;
     output.line(format!(
         "manual review issues: {}",
-        response.manual_review_issues
+        response.counts.manual_review_issues
     ))?;
     for failure in response.failures {
         output.line(format!(
@@ -162,20 +157,6 @@ fn render(output: Output, response: &FleetReportResponse<'_>) -> Result<()> {
 
 fn default_fleet_report_path(fleet: &Path) -> PathBuf {
     fleet.join(FLEET_REPORT_FILE_NAME)
-}
-
-pub(super) fn report_status(
-    diagnostics: &FleetDiagnostics,
-    selected: &FilteredDiagnostics<'_>,
-    filter_active: bool,
-) -> &'static str {
-    if !diagnostics.failures.is_empty() {
-        "error"
-    } else if filter_active {
-        selected.status()
-    } else {
-        diagnostics.status()
-    }
 }
 
 fn build_report(
