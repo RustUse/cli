@@ -27,8 +27,16 @@ pub(crate) fn directory(dir: &Dir) -> Result<Identity> {
     Ok(inspect(dir.try_clone()?.into_std_file())?.0)
 }
 
+pub(crate) fn details(dir: &Dir, path: &Path) -> Result<(Identity, u64)> {
+    inspect(dir.open(path)?.into_std())
+}
+
 pub(crate) fn object(dir: &Dir, path: &Path, links: u64) -> Result<Identity> {
-    let (id, count) = inspect(dir.open(path)?.into_std())?;
-    ensure!(count == links, "unexpected hard links at {}", path.display());
+    let (id, count) = details(dir, path)?;
+    ensure!(
+        count == links,
+        "unexpected hard links at {}",
+        path.display()
+    );
     Ok(id)
 }

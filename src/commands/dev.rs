@@ -23,7 +23,7 @@ pub enum DevCommands {
     /// Validate a facade or fleet. Fail on selected errors or denied warnings.
     Check(diagnostics::CheckArgs),
 
-    /// Preview facade or fleet repairs. Write only for one facade. Equivalent to dev repair.
+    /// Preview or explicitly apply facade or fleet repairs. Equivalent to dev repair.
     Fix(repair::DevRepairArgs),
 
     /// Show facade or fleet findings without failing on diagnostic errors.
@@ -32,7 +32,7 @@ pub enum DevCommands {
     #[command(hide = true, about = unavailable::NEW)]
     New(unavailable::ReservedArgs),
 
-    /// Preview facade or fleet repairs. Write only for one facade. Equivalent to dev fix.
+    /// Preview or explicitly apply facade or fleet repairs. Equivalent to dev fix.
     Repair(repair::DevRepairArgs),
 
     /// Generate a RustUse development report.

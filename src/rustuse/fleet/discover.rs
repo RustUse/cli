@@ -54,7 +54,7 @@ pub(super) fn discover_fleet_repos(fleet: &Path, result: &mut Inspection) -> Vec
         .collect()
 }
 
-pub(super) fn linked(meta: &fs::Metadata) -> bool {
+pub(crate) fn linked(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

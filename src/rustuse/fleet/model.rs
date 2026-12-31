@@ -134,6 +134,8 @@ pub(super) struct Response<'a> {
     pub deny_warnings: Option<bool>,
     #[serde(flatten)]
     pub repairs: Option<Totals>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution: Option<super::execution::Execution>,
     pub results: Vec<Row<'a>>,
 }
 
@@ -253,6 +255,7 @@ impl<'a> Response<'a> {
             passed,
             deny_warnings,
             repairs,
+            execution: None,
             results,
         }
     }

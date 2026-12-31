@@ -8,12 +8,14 @@ pub(crate) mod manifest;
 pub(crate) mod publish;
 pub(crate) mod report;
 
+pub(crate) mod execution;
 mod model;
 mod render;
+mod selection;
 
 use crate::output::Output;
 use crate::rustuse::diagnostics::{FilteredDiagnostics, IssueFilter};
-use crate::rustuse::facade::fix::FacadeFixTarget;
+
 use anyhow::{Result, ensure};
 use diagnostics::FleetDiagnostics;
 use std::path::Path;
@@ -23,10 +25,19 @@ pub(crate) fn run(
     path: &Path,
     filter: &IssueFilter,
     deny_warnings: Option<bool>,
-    targets: Option<&[FacadeFixTarget]>,
+    request: Option<execution::Request<'_>>,
     output: Output,
 ) -> Result<()> {
-    let fleet = output.result(command, FleetDiagnostics::inspect(path))?;
+    let root = output.result(
+        command,
+        request.as_ref().map(|_| selection::root(path)).transpose(),
+    )?;
+    let mut fleet = output.result(command, FleetDiagnostics::inspect(path))?;
+    let inventory = fleet.facade_count();
+    if let Some(r) = &request {
+        output.result(command, selection::select(&mut fleet, r.names))?;
+    }
+    let targets = request.as_ref().map(|r| r.options.targets.as_slice());
     let mut plans = Vec::new();
     let selected = if let Some(targets) = targets {
         FilteredDiagnostics::select(&fleet.facade_diagnostics, filter, |snapshot| {
@@ -42,7 +53,7 @@ pub(crate) fn run(
     } else {
         FilteredDiagnostics::from_fleet(&fleet, filter)
     };
-    let response = model::Response::new(
+    let mut response = model::Response::new(
         command,
         &fleet,
         &selected,
@@ -50,7 +61,20 @@ pub(crate) fn run(
         deny_warnings,
         targets.map(|_| plans.as_slice()),
     );
+    let mut success = true;
+    if let (Some(root), Some(request)) = (root, request) {
+        let scope = execution::Scope {
+            input: path,
+            root,
+            inventory,
+            fleet: &fleet,
+            plans: &plans,
+            request,
+        };
+        success = output.result(command, scope.run(&mut response, output))?;
+    }
     response.render(output)?;
+    ensure!(success, "fleet execution did not complete");
     ensure!(
         response.complete,
         "{command} incomplete. See operational failures"

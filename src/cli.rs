@@ -53,7 +53,7 @@ pub(crate) struct Cli {
     #[arg(
         long,
         global = true,
-        help = "Use a fleet directory for dev inspect, check, report, fix or repair (preview only)."
+        help = "Use a fleet directory for dev inspect, check, report, fix or repair."
     )]
     pub fleet: bool,
 

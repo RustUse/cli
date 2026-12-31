@@ -9,7 +9,7 @@ use cap_std::fs::{Dir, OpenOptions, Permissions};
 
 use super::{FixMode, PlannedFileChange, guard, verify};
 
-use super::super::identity::{Identity, object};
+use super::super::identity::{Identity, details, object};
 
 #[derive(Default, serde::Serialize)]
 pub(crate) struct Progress {
@@ -67,7 +67,7 @@ impl<'a> Batch<'a> {
             None
         } else {
             let path = temporary_path(parent)?;
-            object(dir, &change.path, 1)?;
+
             dir.hard_link(&change.path, dir, &path)?;
             Some(Temporary {
                 dir,
@@ -75,10 +75,7 @@ impl<'a> Batch<'a> {
                 cleanup: true,
             })
         };
-        let original_id = backup
-            .as_ref()
-            .map(|b| object(dir, &b.path, 2))
-            .transpose()?;
+        let original_id = backup.as_ref().map(|b| details(dir, &b.path)).transpose()?;
         self.files.push(Prepared {
             original_id,
             replacement_id,
@@ -179,7 +176,7 @@ impl Drop for Batch<'_> {
 }
 
 struct Prepared<'a> {
-    original_id: Option<Identity>,
+    original_id: Option<(Identity, u64)>,
     replacement_id: Identity,
     change: &'a PlannedFileChange,
     replacement: Temporary<'a>,
@@ -212,7 +209,7 @@ impl Prepared<'_> {
             "replacement identity changed"
         );
         if let Some(id) = self.original_id {
-            ensure!(object(dir, &change.path, 2)? == id, "destination changed");
+            ensure!(details(dir, &change.path)? == id, "destination changed");
         }
         if change.created {
             // Linking an already complete file is an atomic create-if-absent.
@@ -250,7 +247,10 @@ impl Prepared<'_> {
                 FixMode::Write,
             )?;
             ensure!(
-                Some(object(dir, &backup.path, 1)?) == self.original_id,
+                Some(details(dir, &backup.path)?)
+                    == self
+                        .original_id
+                        .map(|(id, count)| (id, count.saturating_sub(1))),
                 "backup identity changed"
             );
             backup.replace(path)?;

@@ -24,7 +24,7 @@ pub(crate) struct Inspection {
 
 // Do not read manifests or template contents through links. Missing files
 // remain diagnostic findings. In particular, do not require a valid root.
-fn check_inputs(root: &Path) -> Result<()> {
+pub(super) fn check_inputs(root: &Path) -> Result<()> {
     let check = |path: &Path| -> Result<()> {
         if let Some(meta) = metadata(path)? {
             ensure!(

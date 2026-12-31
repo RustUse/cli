@@ -79,7 +79,33 @@ impl Response<'_> {
             }
         }
         if let Some(t) = &self.repairs {
-            output.line(format!("dry-run: {} planned findings, {} files to modify, {} new files, {} blocked, {} unchanged, 0 written",t.planned_issues,t.files_modified,t.new_files,t.blocked_facades,t.unchanged_facades))?;
+            output.line(format!("{}: {} planned findings, {} files to modify, {} new files, {} blocked, {} unchanged, {} written, {} created",t.mode,t.planned_issues,t.files_modified,t.new_files,t.blocked_facades,t.unchanged_facades,t.files_written,t.files_created))?;
+        }
+        if let Some(e) = &self.execution {
+            output.line(format!("execution: {} | {} selected, {} eligible, {} blocked, {} verified, {} failed, {} unattempted",e.status,e.selected,e.eligible,e.blocked,e.verified,e.failed,e.unattempted))?;
+            if let Some(reason) = &e.reason {
+                output.line(reason)?;
+            }
+            for row in &e.repositories {
+                output.line(format!(
+                    "{}: {} | {} published, {} reverted, {} resolved, {} skipped",
+                    row.name,
+                    row.status,
+                    row.progress.published,
+                    row.progress.reverted,
+                    row.resolved,
+                    row.skipped
+                ))?;
+                if row.unrelated_changes {
+                    output.line("  unrelated working tree changes present")?;
+                }
+                if let Some(reason) = &row.reason {
+                    output.line(reason)?;
+                }
+                for path in &row.progress.recovery {
+                    output.line(format!("  inspect {}", path.display()))?;
+                }
+            }
         }
         Ok(())
     }

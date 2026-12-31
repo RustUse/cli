@@ -62,6 +62,11 @@ impl RepairChoice {
 pub struct DevRepairArgs {
     #[arg(from_global)]
     fleet: bool,
+    #[arg(from_global)]
+    yes: bool,
+    /// Exact use-* name in fleet mode. Repeat for a narrower scope.
+    #[arg(long = "repo", value_name = "NAME", requires = "fleet")]
+    repos: Vec<String>,
     /// Path to a facade repository or fleet root.
     #[arg(default_value = ".", value_name = "PATH")]
     pub path: PathBuf,
@@ -97,7 +102,7 @@ pub struct DevRepairArgs {
     #[arg(long, value_name = "FILE", action = ArgAction::Append)]
     pub(crate) replace_managed: Vec<ManagedFileName>,
 
-    /// Write the planned repairs for one facade only. Incompatible with --fleet.
+    /// Write the selected plan. Fleet automation requires --yes and an explicit selector.
     ///
     /// Without this flag, the command performs a dry run.
     #[arg(long)]
@@ -110,6 +115,8 @@ impl DevRepairArgs {
         Self {
             path,
             fleet: false,
+            yes: false,
+            repos: Vec::new(),
             all: false,
             codes: Vec::new(),
             groups: Vec::new(),
@@ -125,12 +132,23 @@ pub(super) fn run(
     output: Output,
     interaction: Interaction,
 ) -> Result<()> {
-    if args.fleet && (args.write || !args.replace_managed.is_empty()) {
+    let interaction = if args.fleet && std::env::var_os("CI").is_some() {
+        Interaction::Disabled("in CI")
+    } else {
+        interaction
+    };
+    if args.fleet && args.write && !args.yes && interaction != Interaction::Terminal {
         return output.result(
             command,
             Err(anyhow::anyhow!(
-                "--fleet is preview only. --write and --replace-managed require one facade"
+                "unauthorized: unattended fleet writes require --yes"
             )),
+        );
+    }
+    if args.fleet && !args.replace_managed.is_empty() {
+        return output.result(
+            command,
+            Err(anyhow::anyhow!("--replace-managed requires one facade")),
         );
     }
     let options = output.result(
@@ -143,7 +161,11 @@ pub(super) fn run(
             &args.path,
             &Default::default(),
             None,
-            Some(&options.targets),
+            Some(crate::rustuse::fleet::execution::Request {
+                names: &args.repos,
+                options: &options,
+                yes: args.yes,
+            }),
             output,
         );
     }
@@ -259,6 +281,8 @@ mod tests {
         let args = DevRepairArgs {
             path: PathBuf::from("."),
             fleet: false,
+            yes: false,
+            repos: Vec::new(),
             all: true,
             codes: Vec::new(),
             groups: Vec::new(),
