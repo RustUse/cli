@@ -19,6 +19,8 @@ pub(crate) struct Request<'a> {
     pub names: &'a [String],
     pub options: &'a FacadeFixOptions,
     pub yes: bool,
+    pub qualify: bool,
+    pub baseline: Option<&'a Path>,
 }
 
 pub(super) struct Scope<'a> {

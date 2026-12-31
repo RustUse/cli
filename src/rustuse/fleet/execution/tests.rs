@@ -59,6 +59,8 @@ fn simulate(
             names: &[],
             options: &options,
             yes: false,
+            qualify: false,
+            baseline: None,
         },
     };
     let selected = FilteredDiagnostics::from_fleet(&fleet, &IssueFilter::default());

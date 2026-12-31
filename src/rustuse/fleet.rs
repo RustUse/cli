@@ -10,6 +10,7 @@ pub(crate) mod report;
 
 pub(crate) mod execution;
 mod model;
+mod qualification;
 mod render;
 mod selection;
 
@@ -72,6 +73,10 @@ pub(crate) fn run(
             request,
         };
         success = output.result(command, scope.run(&mut response, output))?;
+        if scope.request.qualify {
+            response.qualification =
+                Some(output.result(command, qualification::Report::build(&scope, &response))?);
+        }
     }
     response.render(output)?;
     ensure!(success, "fleet execution did not complete");

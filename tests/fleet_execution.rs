@@ -231,3 +231,96 @@ fn no_implicit_authorization_or_scope_expansion() {
         Some(2)
     );
 }
+
+const QUALIFY: &[&str] = &[
+    "dev",
+    "repair",
+    "--fleet",
+    "--code",
+    "missing-managed-file",
+    "--qualify",
+];
+
+#[test]
+fn qualification_observes_dirty_paths_without_refreshing_the_index() -> std::io::Result<()> {
+    let project = TempProject::new();
+    let root = project.path();
+    repo(root, "use-demo");
+    let path = root.join("use-demo");
+    fs::write(path.join("two words"), "staged")?;
+    git(&path, &["add", "two words"]);
+    fs::write(path.join("two words"), "also unstaged")?;
+    fs::write(path.join("notes"), "keep")?;
+    let index = fs::read(path.join(".git/index"))?;
+    for entry in ENTRIES {
+        let report = entry.json(root, QUALIFY, 0);
+        let row = &report["qualification"]["repositories"]["use-demo"];
+        let status = &row["git"];
+        assert_eq!(status["staged"], 1);
+        assert_eq!(status["unstaged"], 1);
+        assert_eq!(status["untracked"], 1);
+        assert_eq!(status["changes"]["two words"][0], "AM");
+        assert_eq!(status["changes"]["notes"][0], "??");
+        assert_eq!(row["destinations"]["deny.toml"], "create");
+        assert_eq!(row["readiness"], "eligible");
+        assert_eq!(fs::read(path.join(".git/index"))?, index);
+        assert!(!path.join("deny.toml").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn compare_preview_to_disposable_repair_and_detect_unexpected_paths() -> std::io::Result<()> {
+    let project = TempProject::new();
+    let root = project.path();
+    repo(root, "use-demo");
+    let entry = ENTRIES[0];
+    let before = entry.json(root, QUALIFY, 0);
+    fs::write(root.join("base.json"), before.to_string())?;
+    let mut args = QUALIFY[..5].to_vec();
+    args.extend(["--write", "--yes"]);
+    let written = entry.json(root, &args, 0);
+    assert!(written.get("qualification").is_none());
+    let mut args = QUALIFY[..5].to_vec();
+    args.extend(["--baseline", "base.json"]);
+    let report = entry.json(root, &args, 0);
+    let delta = &report["qualification"]["comparison"]["use-demo"];
+    assert_eq!(delta["matches_expected_status"], true, "{report}");
+    assert_eq!(delta["selected_converged"], true);
+    assert_eq!(delta["removed"][0]["code"], "missing-managed-file");
+    fs::write(root.join("use-demo/extra"), "local")?;
+    let report = entry.json(root, &args, 0);
+    let delta = &report["qualification"]["comparison"]["use-demo"];
+    assert_eq!(delta["unexpected_paths"][0], "extra");
+    assert_eq!(delta["matches_expected_status"], false);
+    args[4] = "missing-package";
+    entry.json(root, &args, 1);
+    fs::write(root.join("base.json"), "{}")?;
+    entry.json(root, &args, 1);
+    Ok(())
+}
+
+#[test]
+fn qualification_rejects_writes_and_preserves_unavailable_states() -> std::io::Result<()> {
+    let project = TempProject::new();
+    let root = project.path();
+    repo(root, "use-demo");
+    let path = root.join("use-demo");
+    git(&path, &["checkout", "--detach", "-q"]);
+    fs::create_dir(root.join("use-empty"))?;
+    let entry = ENTRIES[0];
+    let report = entry.json(root, QUALIFY, 0);
+    let rows = &report["qualification"]["repositories"];
+    assert!(rows["use-demo"]["git"]["branch"].is_null());
+    assert!(rows["use-demo"]["git"]["head"].is_string());
+    assert!(rows["use-empty"]["git"].is_null());
+    assert!(rows["use-empty"]["git_error"].is_string());
+    for option in ["--qualify", "--baseline=missing.json"] {
+        let mut args = WRITE.to_vec();
+        args.extend(["--repo", "use-demo", option]);
+        let result = entry.run(root, &args);
+        assert_eq!(result.status.code(), Some(2));
+    }
+    assert!(!path.join("deny.toml").exists());
+    Ok(())
+}
