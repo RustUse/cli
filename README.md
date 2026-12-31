@@ -185,7 +185,7 @@ Available global flags:
 - `--json` emits a JSON record on stdout. Shell completions, help and version output remain plain text. Argument parsing errors go to stderr.
 - `--yes` skips prompts. Required commands and repair selectors must still be supplied.
 - `--non-interactive` disables prompts and fails when required input has no default.
-- `--fleet` selects a directory of repositories for `dev inspect`, `dev check`, `dev report`, `dev fix` and `dev repair`. Fleet repairs are preview-only.
+- `--fleet` selects a directory of repositories for `dev inspect`, `dev check`, `dev report`, `dev fix` and `dev repair`. Fleet repairs default to preview. Use repeatable `--repo NAME` for exact inclusion.
 
 Guided menus and repair prompts require an interactive terminal.
 Supply an explicit command and any required selectors when using `--yes`,
@@ -442,7 +442,7 @@ A facade report may include:
 - documentation surfaces
 - recommended actions
 
-### Inspect, validate and preview a fleet
+### Inspect, validate and repair a fleet
 
 Run from the directory containing the repositories. From inside the CLI
 repository, use `..` as the fleet path. Both binaries accept the same flags.
@@ -471,12 +471,70 @@ the scan incomplete and exits 1 even with filters. Direct linked aliases
 and Windows reparse points are skipped. Linked crate directories, manifests
 and managed inputs inside a facade prevent inspection of that facade.
 
-Fix and repair only preview changes. Use `--all` alone or combine repeatable
+Fix and repair default to preview. Use `--all` alone or combine repeatable
 `--code` and `--group` selectors. A terminal can prompt for groups. Automation
-requires explicit selection. Fleet mode rejects `--write` and
-`--replace-managed` before scanning, including with `--yes`. No preview
-stages changes, runs Cargo, initializes repositories or migrates layouts.
-Only report writes Markdown, including when using its default destination.
+requires explicit selection. Existing managed files are preserved.
+`--replace-managed` is single-facade only.
+
+**Controlled rollout**
+
+Preview a single low-risk facade, review its proposed paths, findings and
+skips, then use the same selectors for an authorized run. The examples
+below assume a disposable test fleet containing use-demo and use-other.
+
+```bash
+rustuse dev fix . --fleet --repo use-demo --group managed-files
+rustuse dev repair . --fleet --repo use-demo --group managed-files --write
+cargo rustuse --json dev fix . --fleet --repo use-demo --repo use-other --all
+rustuse --non-interactive --yes dev fix . --fleet --repo use-demo --all --write
+```
+
+Repeat `--repo` to include exact, case-sensitive discovered names in sorted
+order. Names use the use- prefix and ASCII letters, digits, hyphens or
+underscores. Empty, repeated, unknown, linked and path-like values fail.
+Omission selects the entire fleet. A blocked facade stops the selected
+batch before staging. Narrow the scope explicitly to investigate other
+repositories independently. Inspect or report without selectors to review
+the complete inventory.
+
+Only `--write` requests changes. Without `--yes`, interactive execution shows
+the scope and asks for confirmation (default no). JSON, quiet mode,
+redirected streams, `CI` and `--non-interactive` require both flags for writes.
+Verbose output never grants consent. Each invocation builds a fresh plan.
+Confirmation applies to the retained plan in that process only.
+
+**Execution safeguards**
+
+Use trusted local checkouts and Git configuration. Git must be available,
+with a valid HEAD, matching worktree root and resolved index. Detached HEAD
+and valid linked worktrees are supported. Changes outside the destinations
+are reported and preserved. Modified, staged, missing tracked, untracked
+existing, ignored existing and nested repository destinations block writes.
+The CLI requests read-only Git checks with optional locking disabled.
+It never stages Git changes, stashes, commits, pushes or initializes a checkout.
+
+Manifest snapshots, file and directory identity, permissions, links, Git
+state and planned bytes are checked before authorization and again before
+execution. Readiness cannot predict locks, disk exhaustion or every race.
+Use exclusive access during writes. Existing dependency wiring may add a
+version requirement using a child version. Package versions remain protected.
+Legacy virtual workspaces keep their layout. Manual findings may remain.
+
+Repositories run sequentially. Each stages replacement files and hard-link
+backups on the destination filesystem. Publication is per file. Verification
+checks contents, permissions, architecture, diagnostic regressions and
+convergence before releasing backups. A failure stops the run and attempts
+reverse rollback within the current batch. Earlier verified repositories
+remain changed. Concurrent edits can prevent recovery. Inspect the reported
+relative paths and retained backups alongside Git status and diff before
+retrying. After a crash inspect any .rustuse-*.tmp artifacts manually.
+There is no durable journal, automatic resume or fleet-wide rollback.
+
+Review the Git diff and run repository-specific checks before expanding the
+scope. Repeat the preview to verify convergence. An unchanged result can
+still have unrelated findings. Successful previews, verified writes and
+unchanged runs exit 0. Cancellation, missing authorization, blocked writes,
+partial completion and operational failures exit 1. Parser errors exit 2.
 
 **Reading fleet JSON**
 
@@ -494,11 +552,18 @@ Only report writes Markdown, including when using its default destination.
   A blocked plan includes a reason in `results[].blocked`. A planning I/O
   failure sets `planning_failure` and makes the preview incomplete. A known
   policy block or a manual finding alone does not fail a completed preview.
-- Preview diagnostics cover the full inventory. `supported` indicates a repair
+- Preview diagnostics cover the selected inventory. `supported` indicates a repair
   descriptor, `fixable` means the default batch passes preflight and `planned`
   identifies edits in the requested selection. Review `plan.skipped` for
   withheld changes. `files_changed` includes both `files_modified` and
-  `new_files`. Actual `files_written` and `files_created` remain zero.
+  `new_files`. Preview `files_written` and `files_created` remain zero.
+- `execution.inventory_facades` records the original inspected count.
+  `execution.repositories` gives readiness, reasons, skips, publication,
+  verification and recovery outcomes in selection order. The embedded
+  `results[].plan` remains the original preview. Top-level write counts
+  subtract confirmed reversions. Inspect `recovery` paths whenever the
+  final state is uncertain. `complete` describes inspection coverage.
+  Use `execution.status` and the exit code for execution success.
   `--quiet` suppresses human output while preserving exit status.
   `--verbose` sends extra details to stderr.
 
