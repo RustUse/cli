@@ -18,14 +18,23 @@ pub(crate) struct FleetDiagnostics {
 
 impl FleetDiagnostics {
     pub(crate) fn inspect(path: &Path) -> Result<Self> {
+        if let Some(meta) = super::discover::metadata(path)? {
+            anyhow::ensure!(
+                !super::discover::linked(&meta),
+                "linked fleet root {}",
+                path.display()
+            );
+        }
         let fleet = std::fs::canonicalize(path)
             .with_context(|| format!("failed to resolve fleet `{}`", path.display()))?;
-        let result = inspect_facades(&fleet)?;
+        let mut result = inspect_facades(&fleet)?;
+        let repos = discover_fleet_repos(&fleet, &mut result);
+        result.skipped_links.sort();
         Ok(Self {
             failures: result.failures,
             skipped_links: result.skipped_links,
             name: display_name(&fleet).to_owned(),
-            repos: discover_fleet_repos(&fleet),
+            repos,
             facade_diagnostics: result.facades,
             fleet,
         })

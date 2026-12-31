@@ -18,28 +18,40 @@ const FLEET_REPOS: &[&str] = &[
     "rustuse",
 ];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub(crate) struct FleetRepoEntry {
     pub(crate) name: &'static str,
     pub(crate) present: bool,
     pub(crate) has_git: bool,
 }
 
-pub(crate) fn discover_fleet_repos(fleet: &Path) -> Vec<FleetRepoEntry> {
+pub(super) fn discover_fleet_repos(fleet: &Path, result: &mut Inspection) -> Vec<FleetRepoEntry> {
     FLEET_REPOS
         .iter()
-        .map(|name| discover_fleet_repo(fleet, name))
+        .map(|name| {
+            let path = fleet.join(name);
+            let present = match metadata(&path) {
+                Ok(Some(m)) if linked(&m) => {
+                    result.skipped_links.push(path.clone());
+                    false
+                },
+                Ok(meta) => meta.is_some_and(|m| m.is_dir()),
+                Err(error) => {
+                    result.failures.push(Failure {
+                        path: path.clone(),
+                        stage: "inventory",
+                        message: format!("{error:#}"),
+                    });
+                    false
+                },
+            };
+            FleetRepoEntry {
+                name,
+                present,
+                has_git: present && has_git_metadata(&path),
+            }
+        })
         .collect()
-}
-
-fn discover_fleet_repo(fleet: &Path, name: &'static str) -> FleetRepoEntry {
-    let path = fleet.join(name);
-
-    FleetRepoEntry {
-        name,
-        present: fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && !linked(&m)),
-        has_git: has_git_metadata(&path),
-    }
 }
 
 pub(super) fn linked(meta: &fs::Metadata) -> bool {

@@ -164,7 +164,7 @@ fn default_fleet_report_path(fleet: &Path) -> PathBuf {
     fleet.join(FLEET_REPORT_FILE_NAME)
 }
 
-fn report_status(
+pub(super) fn report_status(
     diagnostics: &FleetDiagnostics,
     selected: &FilteredDiagnostics<'_>,
     filter_active: bool,

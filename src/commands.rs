@@ -206,7 +206,13 @@ pub fn run(cli: Cli) -> Result<()> {
         && !matches!(
             &cli.command,
             Some(Commands::Dev(dev::DevArgs {
-                command: Some(dev::DevCommands::Report(_)),
+                command: Some(
+                    dev::DevCommands::Report(_)
+                        | dev::DevCommands::Check(_)
+                        | dev::DevCommands::Inspect(_)
+                        | dev::DevCommands::Fix(_)
+                        | dev::DevCommands::Repair(_)
+                ),
             }))
         )
     {
@@ -214,7 +220,7 @@ pub fn run(cli: Cli) -> Result<()> {
         return output.result(
             name,
             Err(anyhow::anyhow!(
-                "`--fleet` is supported only by `rustuse dev report`"
+                "`--fleet` is supported only by dev inspect, check, report, fix and repair"
             )),
         );
     }

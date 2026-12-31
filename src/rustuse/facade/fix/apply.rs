@@ -21,7 +21,11 @@ pub(super) fn apply_plan(
         batch::Batch::stage(dir, &plan.changes)?.commit()?;
     }
 
-    Ok(FacadeFixSummary {
+    Ok(summarize(plan, mode))
+}
+
+pub(super) fn summarize(plan: &FacadeFixPlan, mode: FixMode) -> FacadeFixSummary {
+    FacadeFixSummary {
         files_inspected: plan.files_inspected,
         files_changed: plan.files_changed(),
         files_unchanged: plan.files_unchanged,
@@ -40,7 +44,7 @@ pub(super) fn apply_plan(
                 wrote: mode.writes_files(),
             })
             .collect(),
-    })
+    }
 }
 
 /// This check only reads metadata and contents, even for write eligibility.

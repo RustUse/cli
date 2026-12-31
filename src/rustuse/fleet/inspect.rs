@@ -49,6 +49,7 @@ fn check_inputs(root: &Path) -> Result<()> {
     if crates.is_dir() {
         for item in std::fs::read_dir(&crates)? {
             let child = item?.path();
+            ensure!(child.to_str().is_some(), "non-UTF-8 crate entry");
             check(&child)?;
             if child.is_dir() {
                 check(&child.join("Cargo.toml"))?;
@@ -76,7 +77,7 @@ pub(crate) fn inspect_facades(root: &Path) -> Result<Inspection> {
     result
         .failures
         .sort_by(|a, b| (&a.path, &a.message).cmp(&(&b.path, &b.message)));
-    result.skipped_links.sort();
+
     Ok(result)
 }
 
