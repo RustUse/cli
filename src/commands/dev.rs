@@ -79,7 +79,11 @@ pub(crate) fn run(args: DevArgs, output: Output, interaction: Interaction) -> Re
         },
         DevCommands::Inspect(args) => diagnostics::inspect(name, args, output),
         DevCommands::New(_) => unavailable::reject(name, unavailable::NEW, output),
-        DevCommands::Report(args) => output.result(name, report::run(args, output)),
+        DevCommands::Report(args) => {
+            let complete = output.result(name, report::run(args, output))?;
+            anyhow::ensure!(complete, "fleet report is incomplete");
+            Ok(())
+        },
         DevCommands::Setup(_) => unavailable::reject(name, unavailable::SETUP, output),
     }
 }

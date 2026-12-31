@@ -25,7 +25,7 @@ pub struct DevReportArgs {
     pub(crate) filter: DiagnosticFilterArgs,
 }
 
-pub(crate) fn run(args: DevReportArgs, output: Output) -> Result<()> {
+pub(crate) fn run(args: DevReportArgs, output: Output) -> Result<bool> {
     let subject = if args.fleet {
         ReportSubject::Fleet
     } else {

@@ -22,7 +22,12 @@ const TOP_FACADE_OFFENDER_LIMIT: usize = 15;
 const TOP_MANIFEST_OFFENDER_LIMIT: usize = 15;
 
 #[derive(Debug, Serialize)]
-struct FleetReportResponse {
+struct FleetReportResponse<'a> {
+    complete: bool,
+    failures: &'a [super::inspect::Failure],
+    skipped_links: &'a [PathBuf],
+    present_repositories: usize,
+    selected_status: &'static str,
     command: &'static str,
     subject: &'static str,
     status: String,
@@ -57,7 +62,23 @@ pub(crate) fn generate_markdown_report(
     output: Output,
 ) -> Result<()> {
     let selected = FilteredDiagnostics::from_fleet(diagnostics, filter);
-    let report = build_report(diagnostics, &selected, filter.is_active());
+    let mut report = build_report(diagnostics, &selected, filter.is_active());
+    if !diagnostics.failures.is_empty() {
+        report.insert_str(
+            0,
+            "**Incomplete fleet inspection. Counts cover inspected facades only.**\n\n",
+        );
+        report.push_str("\n## Operational failures\n\n");
+        for failure in &diagnostics.failures {
+            let _ = writeln!(
+                report,
+                "- {} {}: {}",
+                failure.stage,
+                failure.path.display(),
+                failure.message
+            );
+        }
+    }
     let output_path = destination
         .map(Path::to_path_buf)
         .unwrap_or_else(|| default_fleet_report_path(&diagnostics.fleet));
@@ -65,6 +86,11 @@ pub(crate) fn generate_markdown_report(
     write_markdown_report(&output_path, &report)?;
 
     let response = FleetReportResponse {
+        complete: diagnostics.failures.is_empty(),
+        failures: &diagnostics.failures,
+        present_repositories: diagnostics.present_repositories(),
+        selected_status: selected.status(),
+        skipped_links: &diagnostics.skipped_links,
         command: "dev report",
         subject: "fleet",
         status: report_status(diagnostics, &selected, filter.is_active()).to_owned(),
@@ -95,7 +121,7 @@ pub(crate) fn generate_markdown_report(
     render(output, &response)
 }
 
-fn render(output: Output, response: &FleetReportResponse) -> Result<()> {
+fn render(output: Output, response: &FleetReportResponse<'_>) -> Result<()> {
     if output.is_json() {
         return output.json(response);
     }
@@ -124,6 +150,13 @@ fn render(output: Output, response: &FleetReportResponse) -> Result<()> {
         "manual review issues: {}",
         response.manual_review_issues
     ))?;
+    for failure in response.failures {
+        output.line(format!(
+            "incomplete: {}: {}",
+            failure.path.display(),
+            failure.message
+        ))?;
+    }
     output.line(format!("wrote: {}", response.output.display()))
 }
 
@@ -136,7 +169,9 @@ fn report_status(
     selected: &FilteredDiagnostics<'_>,
     filter_active: bool,
 ) -> &'static str {
-    if filter_active {
+    if !diagnostics.failures.is_empty() {
+        "error"
+    } else if filter_active {
         selected.status()
     } else {
         diagnostics.status()

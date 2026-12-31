@@ -1,5 +1,6 @@
 //! Discovery helpers for a local `RustUse` fleet.
 
+use super::inspect::{Failure, Inspection};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -36,37 +37,60 @@ fn discover_fleet_repo(fleet: &Path, name: &'static str) -> FleetRepoEntry {
 
     FleetRepoEntry {
         name,
-        present: path.is_dir(),
+        present: fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && !linked(&m)),
         has_git: has_git_metadata(&path),
     }
 }
 
-/// Only inspect direct repositories. A linked alias would duplicate an
-/// inventory row or bring a repository outside the fleet into the totals.
-pub(crate) fn discover_facades(fleet: &Path) -> Result<Vec<PathBuf>> {
-    let mut facades = Vec::new();
-    for entry in fs::read_dir(fleet)
-        .with_context(|| format!("failed to read fleet directory `{}`", fleet.display()))?
+pub(super) fn linked(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
     {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name
-            .to_str()
-            .and_then(|n| n.strip_prefix("use-"))
-            .is_none_or(str::is_empty)
-            || !entry.file_type()?.is_dir()
-        {
-            continue;
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            if entry.metadata()?.file_attributes() & 0x400 != 0 {
-                continue;
-            }
-        }
-        facades.push(entry.path());
     }
-    facades.sort();
-    Ok(facades)
+    meta.is_symlink()
+}
+
+pub(super) fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(m) => Ok(Some(m)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("cannot inspect {}", path.display())),
+    }
+}
+
+/// A direct, non-linked directory has only one name in this inventory.
+pub(super) fn discover_facades(fleet: &Path, result: &mut Inspection) -> Result<Vec<PathBuf>> {
+    let mut paths = std::collections::BTreeSet::new();
+    for entry in fs::read_dir(fleet)
+        .with_context(|| format!("failed to read fleet directory {}", fleet.display()))?
+    {
+        let mut path = fleet.to_owned();
+        let visit = || -> Result<()> {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_str().context("non-UTF-8 fleet entry")?;
+            if name.strip_prefix("use-").is_none_or(str::is_empty) {
+                return Ok(());
+            }
+            path = entry.path();
+            let meta = entry.metadata()?;
+            if linked(&meta) {
+                result.skipped_links.push(path.clone());
+            } else if meta.is_dir() {
+                paths.insert(path.clone());
+            }
+            Ok(())
+        };
+        if let Err(error) = visit() {
+            result.failures.push(Failure {
+                path,
+                stage: "discovery",
+                message: format!("{error:#}"),
+            });
+        }
+    }
+    Ok(paths.into_iter().collect())
 }
