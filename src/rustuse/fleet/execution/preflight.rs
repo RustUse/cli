@@ -41,6 +41,16 @@ impl Ready {
             ),
             "unsafe facade architecture"
         );
+        ensure!(
+            !d.manifest
+                .manifests
+                .iter()
+                .any(|m| m.issues.iter().any(|i| {
+                    use crate::rustuse::facade::codes::FacadeIssueCode::*;
+                    matches!(i.code, ReadManifest | ParseManifest | InvalidManifest)
+                })),
+            "unverifiable manifest"
+        );
         let dir = guard::validate_snapshot(d)?;
         let id = identity::directory(&dir)?;
         apply::preflight(&dir, plan, FixMode::Write)?;
@@ -103,6 +113,20 @@ impl Ready {
             inputs,
             children,
         })
+    }
+
+    pub fn staged(&self, path: &Path, original: Option<(Identity, u64)>) -> Result<()> {
+        if let Some((id, links)) = original {
+            ensure!(
+                links == 2
+                    && self
+                        .inputs
+                        .iter()
+                        .any(|(p, expected, _)| p == path && *expected == id),
+                "destination identity changed during staging"
+            );
+        }
+        Ok(())
     }
 
     pub fn check(&self, d: &FacadeDiagnostics, plan: &FacadeFixPlan) -> Result<()> {

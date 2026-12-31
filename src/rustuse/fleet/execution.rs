@@ -47,6 +47,27 @@ impl Scope<'_> {
     }
 
     pub fn run(&self, response: &mut Response<'_>, output: Output) -> Result<bool> {
+        self.run_with(
+            response,
+            output,
+            || {
+                Confirm::new()
+                    .with_prompt("Apply these fleet repairs?")
+                    .default(false)
+                    .interact()
+                    .unwrap_or(false)
+            },
+            |_| Ok(()),
+        )
+    }
+
+    fn run_with(
+        &self,
+        response: &mut Response<'_>,
+        output: Output,
+        confirm: impl FnOnce() -> bool,
+        verify_hook: impl Fn(usize) -> Result<()>,
+    ) -> Result<bool> {
         let write = self.request.options.mode.writes_files();
         let mut execution = Execution {
             inventory_facades: self.inventory,
@@ -89,6 +110,19 @@ impl Scope<'_> {
             ready.push(result.ok());
             execution.repositories.push(row);
         }
+        for failure in self
+            .fleet
+            .failures
+            .iter()
+            .filter(|f| f.stage == "inspection")
+        {
+            execution.repositories.push(Outcome {
+                name: super::inspect::display_name(&failure.path).to_owned(),
+                status: "blocked",
+                reason: Some("inspection failed".into()),
+                ..Outcome::default()
+            });
+        }
         execution.summarize();
         if let Err(error) = self.boundary() {
             execution.reason = Some(error.to_string());
@@ -114,17 +148,12 @@ impl Scope<'_> {
                     response.render(output)?;
                     output.line("Earlier verified repositories remain changed if a later repair fails. Recovery is best effort.")?;
                     execution = response.execution.take().context("missing execution")?;
-                    if !Confirm::new()
-                        .with_prompt("Apply these fleet repairs?")
-                        .default(false)
-                        .interact()
-                        .unwrap_or(false)
-                    {
+                    if !confirm() {
                         execution.status = "cancelled";
                     }
                 }
                 if execution.status != "cancelled" {
-                    self.execute(&ready, &mut execution);
+                    self.execute(&ready, &mut execution, verify_hook);
                 }
             }
             if let Some(t) = &mut response.repairs {
@@ -136,12 +165,18 @@ impl Scope<'_> {
             }
         }
         execution.summarize();
+        execution.repositories.sort_by(|a, b| a.name.cmp(&b.name));
         let success = !write || matches!(execution.status, "verified" | "unchanged");
         response.execution = Some(execution);
         Ok(success)
     }
 
-    fn execute(&self, ready: &[Option<Ready>], execution: &mut Execution) {
+    fn execute(
+        &self,
+        ready: &[Option<Ready>],
+        execution: &mut Execution,
+        verify_hook: impl Fn(usize) -> Result<()>,
+    ) {
         if let Err(error) = self.boundary() {
             execution.reason = Some(error.to_string());
             execution.status = "blocked";
@@ -168,8 +203,16 @@ impl Scope<'_> {
                 let preview = &self.plans[i];
                 let plan = &preview.result.as_ref().context("missing plan")?.plan;
                 let state = ready[i].as_ref().context("missing preflight")?;
-                let batch = Batch::stage(&state.dir, &plan.changes).context("staging failed")?;
+                let batch = Batch::stage_checked(
+                    &state.dir,
+                    &plan.changes,
+                    &mut row.progress,
+                    |path, id| state.staged(path, id),
+                )
+                .context("staging failed")?;
+                crate::rustuse::facade::fix::guard::verify_manifests(&state.dir, d)?;
                 batch.finish(&mut row.progress, || {
+                    verify_hook(i)?;
                     self.boundary()?;
                     ensure!(
                         selection::root(&plan.root)? == state.id,
@@ -200,3 +243,6 @@ impl Scope<'_> {
         execution.status = "verified";
     }
 }
+
+#[cfg(test)]
+mod tests;

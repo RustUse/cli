@@ -18,15 +18,17 @@ fn git(root: &Path, args: &[&str]) -> Vec<u8> {
         ])
         .args(args)
         .output()
-        .unwrap();
+        .unwrap_or_else(|error| panic!("fixture setup failed {error}"));
     assert!(result.status.success(), "{args:?}: {result:?}");
     result.stdout
 }
 fn repo(root: &Path, name: &str) {
     let path = root.join(name);
-    fs::create_dir_all(path.join("crates")).unwrap();
-    fs::write(path.join("Cargo.toml"), format!("[package]\nname = '{name}'\nversion = '0.1.7'\n\n[workspace]\nmembers = []\nresolver = '3'\n")).unwrap();
-    fs::write(path.join(".editorconfig"), "local\n").unwrap();
+    fs::create_dir_all(path.join("crates"))
+        .unwrap_or_else(|error| panic!("fixture setup failed {error}"));
+    fs::write(path.join("Cargo.toml"), format!("[package]\nname = '{name}'\nversion = '0.1.7'\n\n[workspace]\nmembers = []\nresolver = '3'\n")).unwrap_or_else(|error|panic!("fixture setup failed {error}"));
+    fs::write(path.join(".editorconfig"), "local\n")
+        .unwrap_or_else(|error| panic!("fixture setup failed {error}"));
     git(&path, &["init", "-q"]);
     git(&path, &["add", "."]);
     git(&path, &["commit", "-qm", "fixture"]);
@@ -175,4 +177,57 @@ fn protect_staged_unstaged_untracked_and_hard_linked_manifests() {
         assert_eq!(result["execution"]["blocked"], 1, "{case}");
         assert_eq!(fs::read(&manifest).unwrap(), before);
     }
+}
+
+#[test]
+fn legacy_repairs_preserve_layout_and_detached_head() {
+    let project = TempProject::new();
+    let root = project.path();
+    repo(root, "use-old");
+    let path = root.join("use-old");
+    project.write(
+        "use-old/Cargo.toml",
+        "[workspace]\nmembers=['crates/*']\nresolver='3'\n",
+    );
+    project.write(
+        "use-old/crates/use-old/Cargo.toml",
+        "[package]\nname='use-old'\nversion='0.1.0'\n",
+    );
+    git(&path, &["add", "."]);
+    git(&path, &["commit", "-qm", "legacy"]);
+    git(&path, &["checkout", "--detach", "-q"]);
+    let before = git(&path, &["rev-parse", "HEAD"]);
+    let manifest = fs::read(path.join("Cargo.toml")).unwrap();
+    let result = Entry::Rustuse.json(root, WRITE, 0);
+    assert_eq!(result["execution"]["verified"], 1);
+    assert_eq!(result["results"][0]["architecture"], "legacy-virtual");
+    assert_eq!(fs::read(path.join("Cargo.toml")).unwrap(), manifest);
+    assert_eq!(git(&path, &["rev-parse", "HEAD"]), before);
+}
+
+#[test]
+fn no_implicit_authorization_or_scope_expansion() {
+    let project = TempProject::new();
+    let root = project.path();
+    let entry = Entry::Rustuse;
+    assert_eq!(entry.json(root, WRITE, 1)["execution"]["status"], "blocked");
+    repo(root, "use-a");
+    for mode in ["--non-interactive", "--quiet", "--verbose"] {
+        let result = entry.json(
+            root,
+            &["dev", "fix", "--fleet", "--all", "--write", mode],
+            1,
+        );
+        assert!(result["message"].as_str().unwrap().contains("unauthorized"));
+    }
+    let preview = entry.json(root, &["dev", "repair", "--fleet", "--all", "--yes"], 0);
+    assert_eq!(preview["files_written"], 0);
+    assert!(!root.join("use-a/deny.toml").exists());
+    assert_eq!(
+        entry
+            .run(root, &["dev", "fix", "--repo", "use-a", "--all"])
+            .status
+            .code(),
+        Some(2)
+    );
 }

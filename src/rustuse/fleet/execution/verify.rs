@@ -6,7 +6,7 @@ use crate::rustuse::{
     },
     fleet::{fix::Preview, inspect, manifest::architecture},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 pub(super) fn after(
     before: &FacadeDiagnostics,
@@ -20,6 +20,33 @@ pub(super) fn after(
         architecture(&before.manifest) == architecture(&after.manifest),
         "architecture changed"
     );
+    let plan = &preview
+        .result
+        .as_ref()
+        .context("missing retained plan")?
+        .plan;
+    ensure!(
+        before.manifest.manifests.len() == after.manifest.manifests.len(),
+        "manifest inventory changed"
+    );
+    for old in &before.manifest.manifests {
+        let new = after
+            .manifest
+            .manifests
+            .iter()
+            .find(|r| r.path == old.path)
+            .context("manifest removed")?;
+        let expected = plan
+            .changes
+            .iter()
+            .find(|c| c.path == old.path)
+            .map(|c| c.contents.as_str())
+            .or(old.original.as_deref());
+        ensure!(
+            new.original.as_deref() == expected && old.package_version == new.package_version,
+            "manifest or effective version changed unexpectedly"
+        );
+    }
     let (next, _) = fix::preview(&after, targets)?;
     ensure!(next.plan.is_empty(), "selected repairs did not converge");
     let mut errors = before

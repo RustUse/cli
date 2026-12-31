@@ -37,6 +37,7 @@ fn read(root: &Path, args: &[&str], paths: &[PathBuf]) -> Result<Vec<u8>> {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
         .args(args)
+        .args((!paths.is_empty()).then_some("--"))
         .args(paths)
         .output()
         .context("Git unavailable")?;
@@ -71,6 +72,19 @@ pub(crate) fn inspect(plan: &FacadeFixPlan) -> Result<State> {
         "submodule worktree"
     );
     let git_dir = location(root, "--absolute-git-dir")?;
+    if marker.is_file() {
+        let backlink = std::fs::read_to_string(git_dir.join("gitdir"))
+            .context("unverified linked worktree")?;
+        ensure!(
+            Path::new(backlink.trim_end()).canonicalize()? == root.join(".git").canonicalize()?,
+            "worktree backlink mismatch"
+        );
+    } else {
+        ensure!(
+            git_dir == root.join(".git").canonicalize()?,
+            "unexpected Git directory"
+        );
+    }
     let head = read(root, &["rev-parse", "--verify", "HEAD"], &[])?;
     ensure!(
         read(root, &["ls-files", "-u", "-z"], &[])?.is_empty(),
@@ -105,10 +119,24 @@ pub(crate) fn inspect(plan: &FacadeFixPlan) -> Result<State> {
             read(root, &status, &paths)?.is_empty(),
             "staged, modified or untracked destination"
         );
+        let tracked = read(root, &["ls-files", "--stage", "-z"], &[])?;
+        for record in tracked
+            .split(|b| *b == 0)
+            .filter(|r| r.starts_with(b"160000 "))
+        {
+            let sub = std::str::from_utf8(record)?
+                .split_once('\t')
+                .context("invalid Git link")?
+                .1;
+            ensure!(
+                !paths.iter().any(|p| p.starts_with(sub)),
+                "destination inside submodule"
+            );
+        }
         let mut args = status.to_vec();
         args.push("--ignored");
         ensure!(read(root, &args, &paths)?.is_empty(), "ignored destination");
-        index = read(root, &["ls-files", "-v", "-z", "--stage", "--"], &paths)?;
+        index = read(root, &["ls-files", "-v", "-z", "--stage"], &paths)?;
         for change in &plan.changes {
             let path = change
                 .path

@@ -129,8 +129,8 @@ rustuse dev report [path] [--output <path>]
 rustuse dev report [path] --fleet [--output <path>]
 rustuse dev fix [path]
 rustuse dev fix [path] --all
-rustuse dev fix [path] --fleet --all
-rustuse dev repair [path] --fleet --group <group>
+rustuse dev fix [path] --fleet [--repo <name>] --all [--write]
+rustuse dev repair [path] --fleet [--repo <name>] --group <group> [--write]
 rustuse dev fix [path] --all --write
 rustuse dev repair [path] --group <group> [--write]
 ```

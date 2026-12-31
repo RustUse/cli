@@ -28,15 +28,32 @@ pub(crate) struct Batch<'a> {
 
 impl<'a> Batch<'a> {
     pub(crate) fn stage(dir: &'a Dir, changes: &'a [PlannedFileChange]) -> Result<Self> {
+        Self::stage_checked(dir, changes, &mut Progress::default(), |_, _| Ok(()))
+    }
+
+    pub(crate) fn stage_checked(
+        dir: &'a Dir,
+        changes: &'a [PlannedFileChange],
+        progress: &mut Progress,
+        check: impl Fn(&Path, Option<(Identity, u64)>) -> Result<()>,
+    ) -> Result<Self> {
         let mut batch = Self {
             dir,
             files: Vec::new(),
             created_dirs: Vec::new(),
         };
         for change in changes {
-            batch.prepare(change).with_context(|| {
-                format!("failed to stage repair for `{}`", change.path.display())
-            })?;
+            if let Err(error) = batch
+                .prepare(change)
+                .and_then(|_| {
+                    let item = batch.files.last().context("missing staged change")?;
+                    check(&change.path, item.original_id)
+                })
+                .with_context(|| format!("failed to stage repair for `{}`", change.path.display()))
+            {
+                batch.cleanup(progress);
+                return Err(error);
+            }
         }
         Ok(batch)
     }
@@ -129,10 +146,17 @@ impl<'a> Batch<'a> {
 
     fn cleanup(&mut self, progress: &mut Progress) {
         for file in &mut self.files {
-            for temp in std::iter::once(&mut file.replacement).chain(&mut file.backup) {
+            let backup_id = file.original_id.map(|pair| pair.0);
+            for (temp, expected) in
+                std::iter::once((&mut file.replacement, Some(file.replacement_id)))
+                    .chain(file.backup.iter_mut().map(|backup| (backup, backup_id)))
+            {
                 if temp.cleanup {
                     temp.cleanup = false;
-                    if temp.dir.remove_file(&temp.path).is_err() {
+                    let same = guard::file_metadata(temp.dir, &temp.path)
+                        .is_ok_and(|m| m.is_some())
+                        && details(temp.dir, &temp.path).ok().map(|pair| pair.0) == expected;
+                    if !same || temp.dir.remove_file(&temp.path).is_err() {
                         progress.recovery.push(temp.path.clone());
                     }
                 }
@@ -232,6 +256,25 @@ impl Prepared<'_> {
         if self.permissions.is_some() {
             ensure!(permissions == self.permissions, "permissions changed");
         }
+        if let Some(backup) = &self.backup {
+            let permissions = verify(
+                dir,
+                &backup.path,
+                self.change.original_contents.as_deref(),
+                FixMode::Write,
+            )?;
+            ensure!(
+                permissions == self.permissions,
+                "backup permissions changed"
+            );
+            ensure!(
+                Some(details(dir, &backup.path)?)
+                    == self
+                        .original_id
+                        .map(|(id, count)| (id, count.saturating_sub(1))),
+                "backup identity changed"
+            );
+        }
         Ok(())
     }
 
@@ -240,19 +283,6 @@ impl Prepared<'_> {
         let path = &self.change.path;
         self.verify_published()?;
         if let Some(backup) = &mut self.backup {
-            verify(
-                dir,
-                &backup.path,
-                self.change.original_contents.as_deref(),
-                FixMode::Write,
-            )?;
-            ensure!(
-                Some(details(dir, &backup.path)?)
-                    == self
-                        .original_id
-                        .map(|(id, count)| (id, count.saturating_sub(1))),
-                "backup identity changed"
-            );
             backup.replace(path)?;
         } else {
             dir.remove_file(path)?;
@@ -321,6 +351,30 @@ impl Drop for Temporary<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_edit_through_original_inode_keeps_recovery_copy() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let dir = Dir::open_ambient_dir(directory.path(), cap_std::ambient_authority())?;
+        dir.write("manifest", "old")?;
+        let changes = [PlannedFileChange {
+            path: "manifest".into(),
+            contents: "new".into(),
+            original_contents: Some("old".into()),
+            created: false,
+        }];
+        let batch = Batch::stage(&dir, &changes)?;
+        let backup = batch.files[0].backup.as_ref().unwrap().path.clone();
+        let mut progress = Progress::default();
+        let result = batch.finish(&mut progress, || {
+            dir.write(&backup, "user edit")?;
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert!(progress.recovery.contains(&backup));
+        assert_eq!(dir.read_to_string(&backup)?, "user edit");
+        Ok(())
+    }
 
     #[test]
     fn rollback_preserves_intervening_edits_and_reports_the_recovery_path() {
