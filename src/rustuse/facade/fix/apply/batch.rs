@@ -86,8 +86,13 @@ impl<'a> Batch<'a> {
             }
         }
 
-        let replacement =
-            Temporary::write(dir, parent, &change.contents, permissions.as_ref(), progress)?;
+        let replacement = Temporary::write(
+            dir,
+            parent,
+            &change.contents,
+            permissions.as_ref(),
+            progress,
+        )?;
         // Register the replacement before any further fallible operation.
         self.files.push(Prepared {
             original_id: None,
