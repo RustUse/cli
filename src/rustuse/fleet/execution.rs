@@ -209,8 +209,10 @@ impl Scope<'_> {
                     &mut row.progress,
                     |path, id| state.staged(path, id),
                 )
-                .context("staging failed")?;
-                crate::rustuse::facade::fix::guard::verify_manifests(&state.dir, d)?;
+                .context("staging failed")?
+                .validate(&mut row.progress, || {
+                    crate::rustuse::facade::fix::guard::verify_manifests(&state.dir, d)
+                })?;
                 batch.finish(&mut row.progress, || {
                     verify_hook(i)?;
                     self.boundary()?;

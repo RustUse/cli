@@ -9,14 +9,14 @@ use cap_std::fs::Dir;
 pub(crate) struct Identity(u64, u64);
 
 #[cfg(unix)]
-fn inspect(file: File) -> Result<(Identity, u64)> {
+pub(super) fn inspect(file: File) -> Result<(Identity, u64)> {
     use std::os::unix::fs::MetadataExt;
     let meta = file.metadata()?;
     Ok((Identity(meta.dev(), meta.ino()), meta.nlink()))
 }
 
 #[cfg(windows)]
-fn inspect(file: File) -> Result<(Identity, u64)> {
+pub(super) fn inspect(file: File) -> Result<(Identity, u64)> {
     let info = winapi_util::file::information(&file)?;
     let id = Identity(info.volume_serial_number(), info.file_index());
     ensure!(id.1 != 0, "file identity unavailable");
