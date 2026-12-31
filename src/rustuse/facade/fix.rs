@@ -11,10 +11,11 @@ use anyhow::Result;
 
 use crate::rustuse::facade::diagnostics::FacadeDiagnostics;
 
-mod apply;
-mod guard;
+pub(crate) mod apply;
+pub(crate) mod guard;
+pub(crate) mod identity;
 mod manifest;
-mod model;
+pub(crate) mod model;
 mod plan;
 mod render;
 
@@ -59,7 +60,7 @@ pub(crate) use render::FacadeFixResponse;
 /// The caller chooses how to present the result after planning or application.
 pub(crate) struct RepairResult {
     mode: FixMode,
-    plan: model::FacadeFixPlan,
+    pub(crate) plan: model::FacadeFixPlan,
     summary: FacadeFixSummary,
 }
 
