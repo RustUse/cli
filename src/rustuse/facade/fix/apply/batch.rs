@@ -9,7 +9,7 @@ use cap_std::fs::{Dir, OpenOptions, Permissions};
 
 use super::{FixMode, PlannedFileChange, guard, verify};
 
-use super::super::identity::{Identity, details, object};
+use super::super::identity::{Identity, details, directory, inspect, object};
 
 #[derive(Default, serde::Serialize)]
 pub(crate) struct Progress {
@@ -23,7 +23,7 @@ pub(crate) struct Progress {
 pub(crate) struct Batch<'a> {
     dir: &'a Dir,
     files: Vec<Prepared<'a>>,
-    created_dirs: Vec<PathBuf>,
+    created_dirs: Vec<(PathBuf, Identity)>,
 }
 
 impl<'a> Batch<'a> {
@@ -44,7 +44,7 @@ impl<'a> Batch<'a> {
         };
         for change in changes {
             if let Err(error) = batch
-                .prepare(change)
+                .prepare(change, progress)
                 .and_then(|_| {
                     let item = batch.files.last().context("missing staged change")?;
                     check(&change.path, item.original_id)
@@ -58,7 +58,7 @@ impl<'a> Batch<'a> {
         Ok(batch)
     }
 
-    fn prepare(&mut self, change: &'a PlannedFileChange) -> Result<()> {
+    fn prepare(&mut self, change: &'a PlannedFileChange, progress: &mut Progress) -> Result<()> {
         let dir = self.dir;
         let permissions = verify(
             dir,
@@ -72,36 +72,66 @@ impl<'a> Batch<'a> {
             path.push(component);
             if guard::metadata(dir, &path)?.is_none() {
                 dir.create_dir(&path)?;
-                self.created_dirs.push(path.clone());
+                match dir
+                    .open_dir(&path)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|folder| directory(&folder))
+                {
+                    Ok(id) => self.created_dirs.push((path.clone(), id)),
+                    Err(error) => {
+                        progress.recovery.push(path);
+                        return Err(error);
+                    },
+                }
             }
         }
 
-        let replacement = Temporary::write(dir, parent, &change.contents, permissions.as_ref())?;
-        // Save the original inode (including its metadata) without moving it
-        // away from the user's path or opening it for writing.
-        let replacement_id = object(dir, &replacement.path, 1)?;
-        let backup = if change.created {
-            None
-        } else {
-            let path = temporary_path(parent)?;
-
-            dir.hard_link(&change.path, dir, &path)?;
-            Some(Temporary {
-                dir,
-                path,
-                cleanup: true,
-            })
-        };
-        let original_id = backup.as_ref().map(|b| details(dir, &b.path)).transpose()?;
+        let replacement =
+            Temporary::write(dir, parent, &change.contents, permissions.as_ref(), progress)?;
+        // Register the replacement before any further fallible operation.
         self.files.push(Prepared {
-            original_id,
-            replacement_id,
+            original_id: None,
             change,
             replacement,
-            backup,
+            backup: None,
             permissions,
         });
+        let item = self.files.last_mut().context("missing replacement")?;
+        ensure!(
+            object(dir, &item.replacement.path, 1)? == item.replacement.id,
+            "staged replacement changed"
+        );
+        if !change.created {
+            let path = temporary_path(parent)?;
+            let (id, links) = details(dir, &change.path)?;
+            dir.hard_link(&change.path, dir, &path)?;
+            item.backup = Some(Temporary {
+                dir,
+                path: path.clone(),
+                id,
+                cleanup: true,
+            });
+            let original = details(dir, &path)?;
+            ensure!(
+                original == (id, links.saturating_add(1)),
+                "backup changed during staging"
+            );
+            item.original_id = Some(original);
+        }
         Ok(())
+    }
+
+    /// Keep pre-publication failures on the same recovery path as staging errors.
+    pub(crate) fn validate(
+        mut self,
+        progress: &mut Progress,
+        check: impl FnOnce() -> Result<()>,
+    ) -> Result<Self> {
+        if let Err(error) = check() {
+            self.cleanup(progress);
+            return Err(error);
+        }
+        Ok(self)
     }
 
     pub(super) fn commit(self) -> Result<()> {
@@ -146,20 +176,23 @@ impl<'a> Batch<'a> {
 
     fn cleanup(&mut self, progress: &mut Progress) {
         for file in &mut self.files {
-            let backup_id = file.original_id.map(|pair| pair.0);
-            for (temp, expected) in
-                std::iter::once((&mut file.replacement, Some(file.replacement_id)))
-                    .chain(file.backup.iter_mut().map(|backup| (backup, backup_id)))
-            {
-                if temp.cleanup {
-                    temp.cleanup = false;
-                    let same = guard::file_metadata(temp.dir, &temp.path)
-                        .is_ok_and(|m| m.is_some())
-                        && details(temp.dir, &temp.path).ok().map(|pair| pair.0) == expected;
-                    if !same || temp.dir.remove_file(&temp.path).is_err() {
-                        progress.recovery.push(temp.path.clone());
-                    }
-                }
+            file.replacement.cleanup(progress);
+            if let Some(backup) = &mut file.backup {
+                backup.cleanup(progress);
+            }
+        }
+        // Only remove our own empty directories, innermost first.
+        for (path, id) in self.created_dirs.drain(..).rev() {
+            let same = guard::metadata(self.dir, &path)
+                .is_ok_and(|meta| meta.is_some_and(|m| m.is_dir()))
+                && self
+                    .dir
+                    .open_dir(&path)
+                    .ok()
+                    .and_then(|dir| directory(&dir).ok())
+                    == Some(id);
+            if !same || self.dir.remove_dir(&path).is_err() {
+                progress.recovery.push(path);
             }
         }
     }
@@ -191,17 +224,12 @@ impl<'a> Batch<'a> {
 
 impl Drop for Batch<'_> {
     fn drop(&mut self) {
-        self.files.clear();
-        // Never recursively remove a directory. A concurrent user file wins.
-        for path in self.created_dirs.iter().rev() {
-            let _ = self.dir.remove_dir(path);
-        }
+        self.cleanup(&mut Progress::default());
     }
 }
 
 struct Prepared<'a> {
     original_id: Option<(Identity, u64)>,
-    replacement_id: Identity,
     change: &'a PlannedFileChange,
     replacement: Temporary<'a>,
     backup: Option<Temporary<'a>>,
@@ -229,7 +257,7 @@ impl Prepared<'_> {
             "repair permissions changed after staging"
         );
         ensure!(
-            object(dir, &self.replacement.path, 1)? == self.replacement_id,
+            object(dir, &self.replacement.path, 1)? == self.replacement.id,
             "replacement identity changed"
         );
         if let Some(id) = self.original_id {
@@ -250,7 +278,7 @@ impl Prepared<'_> {
         let permissions = verify(dir, path, Some(&self.change.contents), FixMode::Write)?;
         let links = if self.change.created { 2 } else { 1 };
         ensure!(
-            object(dir, path, links)? == self.replacement_id,
+            object(dir, path, links)? == self.replacement.id,
             "published file identity changed"
         );
         if self.permissions.is_some() {
@@ -301,6 +329,7 @@ fn temporary_path(parent: &Path) -> Result<PathBuf> {
 struct Temporary<'a> {
     dir: &'a Dir,
     path: PathBuf,
+    id: Identity,
     cleanup: bool,
 }
 
@@ -310,6 +339,7 @@ impl<'a> Temporary<'a> {
         parent: &Path,
         contents: &str,
         permissions: Option<&Permissions>,
+        progress: &mut Progress,
     ) -> Result<Self> {
         let path = temporary_path(parent)?;
         let mut options = OpenOptions::new();
@@ -320,17 +350,44 @@ impl<'a> Temporary<'a> {
             options.mode(0o600);
         }
         let mut file = dir.open_with(&path, &options)?;
-        let temp = Self {
+        // Bind ownership to the newly created handle, never a later path lookup.
+        let (id, _) = file
+            .try_clone()
+            .map_err(anyhow::Error::from)
+            .and_then(|handle| inspect(handle.into_std()))
+            .inspect_err(|_| progress.recovery.push(path.clone()))?;
+        let mut temp = Self {
             dir,
             path,
+            id,
             cleanup: true,
         };
-        file.write_all(contents.as_bytes())?;
-        if let Some(permissions) = permissions {
-            file.set_permissions(permissions.clone())?;
+        let result = (|| {
+            file.write_all(contents.as_bytes())?;
+            if let Some(permissions) = permissions {
+                file.set_permissions(permissions.clone())?;
+            }
+            file.sync_all()
+        })();
+        drop(file);
+        if let Err(error) = result {
+            temp.cleanup(progress);
+            return Err(error.into());
         }
-        file.sync_all()?;
         Ok(temp)
+    }
+
+    fn cleanup(&mut self, progress: &mut Progress) {
+        if !self.cleanup {
+            return;
+        }
+        // Never retry an uncertain removal from Drop.
+        self.cleanup = false;
+        let same = guard::file_metadata(self.dir, &self.path).is_ok_and(|m| m.is_some())
+            && details(self.dir, &self.path).is_ok_and(|(id, _)| id == self.id);
+        if !same || self.dir.remove_file(&self.path).is_err() {
+            progress.recovery.push(self.path.clone());
+        }
     }
 
     fn replace(&mut self, target: &Path) -> Result<()> {
@@ -340,17 +397,98 @@ impl<'a> Temporary<'a> {
     }
 }
 
-impl Drop for Temporary<'_> {
-    fn drop(&mut self) {
-        if self.cleanup {
-            let _ = self.dir.remove_file(&self.path);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn replacement() -> PlannedFileChange {
+        PlannedFileChange {
+            path: "manifest".into(),
+            contents: "new".into(),
+            original_contents: Some("old".into()),
+            created: false,
+        }
+    }
+
+    #[test]
+    fn stale_validation_cleans_staging_without_publishing() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = Dir::open_ambient_dir(root.path(), cap_std::ambient_authority())?;
+        dir.write("manifest", "old")?;
+        let changes = [replacement()];
+        let batch = Batch::stage(&dir, &changes)?;
+        dir.write("manifest", "local edit")?;
+        let mut progress = Progress::default();
+        let result = batch.validate(&mut progress, || bail!("stale manifest"));
+        assert!(result.is_err());
+        assert_eq!(progress.published, 0);
+        assert!(progress.recovery.is_empty());
+        assert_eq!(dir.read_to_string("manifest")?, "local edit");
+        assert_eq!(std::fs::read_dir(root.path())?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn validation_failure_reports_substituted_temporary_files() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = Dir::open_ambient_dir(root.path(), cap_std::ambient_authority())?;
+        dir.write("manifest", "old")?;
+        let changes = [replacement()];
+        let batch = Batch::stage(&dir, &changes)?;
+        let file = &batch.files[0];
+        let staged = file.replacement.path.clone();
+        let backup = file.backup.as_ref().context("missing backup")?.path.clone();
+        dir.rename(&staged, &dir, "moved")?;
+        dir.remove_file(&backup)?;
+        dir.write(&staged, "new")?;
+        dir.write(&backup, "old")?;
+        let mut progress = Progress::default();
+        let result = batch.validate(&mut progress, || bail!("stale manifest"));
+        assert!(result.is_err());
+        assert_eq!(progress.published, 0);
+        assert_eq!(progress.recovery, [staged.clone(), backup.clone()]);
+        assert_eq!(dir.read_to_string(staged)?, "new");
+        assert_eq!(dir.read_to_string(backup)?, "old");
+        assert_eq!(dir.read_to_string("manifest")?, "old");
+        Ok(())
+    }
+
+    #[test]
+    fn dropping_unfinished_batch_preserves_replaced_entry() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = Dir::open_ambient_dir(root.path(), cap_std::ambient_authority())?;
+        dir.write("manifest", "old")?;
+        let changes = [replacement()];
+        let batch = Batch::stage(&dir, &changes)?;
+        let staged = batch.files[0].replacement.path.clone();
+        dir.rename(&staged, &dir, "moved")?;
+        dir.write(&staged, "user file")?;
+        drop(batch);
+        assert_eq!(dir.read_to_string(staged)?, "user file");
+        assert_eq!(std::fs::read_dir(root.path())?.count(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_directory_cleanup_reports_nonempty_parent() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = Dir::open_ambient_dir(root.path(), cap_std::ambient_authority())?;
+        let changes = [PlannedFileChange {
+            path: "nested/file".into(),
+            contents: "new".into(),
+            original_contents: None,
+            created: true,
+        }];
+        let batch = Batch::stage(&dir, &changes)?;
+        dir.write("nested/user", "keep")?;
+        let mut progress = Progress::default();
+        let result = batch.validate(&mut progress, || bail!("stale manifest"));
+        assert!(result.is_err());
+        assert_eq!(progress.recovery, [PathBuf::from("nested")]);
+        assert_eq!(dir.read_to_string("nested/user")?, "keep");
+        assert_eq!(dir.read_dir("nested")?.count(), 1);
+        Ok(())
+    }
 
     #[test]
     fn concurrent_edit_through_original_inode_keeps_recovery_copy() -> Result<()> {
