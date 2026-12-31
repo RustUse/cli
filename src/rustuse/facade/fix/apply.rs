@@ -9,7 +9,7 @@ use cap_std::fs::{Dir, Permissions};
 use super::guard;
 use super::model::{FacadeFixChange, FacadeFixPlan, FacadeFixSummary, FixMode, PlannedFileChange};
 
-mod batch;
+pub(crate) mod batch;
 
 pub(super) fn apply_plan(
     dir: &Dir,
@@ -48,7 +48,7 @@ pub(super) fn summarize(plan: &FacadeFixPlan, mode: FixMode) -> FacadeFixSummary
 }
 
 /// This check only reads metadata and contents, even for write eligibility.
-pub(super) fn preflight(dir: &Dir, plan: &FacadeFixPlan, mode: FixMode) -> Result<()> {
+pub(crate) fn preflight(dir: &Dir, plan: &FacadeFixPlan, mode: FixMode) -> Result<()> {
     let mut paths = HashSet::new();
     for change in &plan.changes {
         ensure!(

@@ -19,3 +19,4 @@ pub(crate) fn has_git_metadata(root: &Path) -> bool {
             .is_some_and(|path| !path.is_empty() && root.join(path).is_dir())
     })
 }
+pub(crate) mod worktree;

@@ -22,7 +22,7 @@ pub(super) fn inspect(input: &Path) -> Result<(Dir, FacadeDiagnostics)> {
 }
 
 /// Reuse the repair boundary without inspecting the repository a second time.
-pub(super) fn validate_snapshot(diagnostics: &FacadeDiagnostics) -> Result<Dir> {
+pub(crate) fn validate_snapshot(diagnostics: &FacadeDiagnostics) -> Result<Dir> {
     let (dir, root, has_crates) = open_root(&diagnostics.input_root)?;
     validate_identity(diagnostics, &root, has_crates)?;
     verify_manifests(&dir, diagnostics)?;
@@ -116,7 +116,7 @@ fn validate_identity(diagnostics: &FacadeDiagnostics, root: &Path, has_crates: b
 }
 
 /// A root repair can depend on child manifests that are not write targets.
-pub(super) fn verify_manifests(dir: &Dir, diagnostics: &FacadeDiagnostics) -> Result<()> {
+pub(crate) fn verify_manifests(dir: &Dir, diagnostics: &FacadeDiagnostics) -> Result<()> {
     let reports = &diagnostics.manifest.manifests;
     ensure!(
         child_manifest_count(dir)?.unwrap_or(0) + 1 == reports.len(),
@@ -170,7 +170,7 @@ fn reject_reparse_point(path: &Path, attributes: u32) -> Result<()> {
 
 /// Check the entire path syntax even when an early component is missing.
 /// Only NotFound means a destination can be created.
-pub(super) fn metadata(dir: &Dir, path: &Path) -> Result<Option<Metadata>> {
+pub(crate) fn metadata(dir: &Dir, path: &Path) -> Result<Option<Metadata>> {
     ensure!(
         !path.as_os_str().is_empty()
             && path.components().all(|c| matches!(c, Component::Normal(_))),
@@ -211,7 +211,7 @@ pub(super) fn metadata(dir: &Dir, path: &Path) -> Result<Option<Metadata>> {
     unreachable!("nonempty relative path")
 }
 
-pub(super) fn file_metadata(dir: &Dir, path: &Path) -> Result<Option<Metadata>> {
+pub(crate) fn file_metadata(dir: &Dir, path: &Path) -> Result<Option<Metadata>> {
     let meta = metadata(dir, path)?;
     ensure!(
         meta.as_ref().is_none_or(Metadata::is_file),

@@ -270,7 +270,7 @@ fn fleet_flag_is_scoped_to_maintainer_workflows_in_every_position() {
                     response["message"]
                         .as_str()
                         .unwrap()
-                        .contains("preview only")
+                        .contains("require --yes")
                 );
             }
         }

@@ -37,7 +37,10 @@ fn previews_and_rejections_preserve_every_directory_and_byte() {
                     &["dev", cmd, "absent", "--fleet", "--all", "--write", mode],
                     1,
                 );
-                assert!(error["message"].as_str().unwrap().contains("preview only"));
+                assert_eq!(error["status"], "error");
+                if mode != "--yes" {
+                    assert!(error["message"].as_str().unwrap().contains("require --yes"));
+                }
                 entry.json(root, &["dev", cmd, "--fleet", mode], 1);
                 entry.json(root, &["dev", cmd, "--fleet", "--all", mode], 0);
             }
