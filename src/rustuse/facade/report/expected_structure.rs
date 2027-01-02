@@ -6,6 +6,11 @@ pub(crate) fn write_expected_facade_structure(markdown: &mut String) {
 The repository root is both the facade crate and the Cargo workspace root.\n\n",
     );
 
+    markdown.push_str(
+        "The example below shows a multi-crate workspace. A standalone root package \
+with a matching `use-*` name and `members = []` can omit `crates/` or leave it empty.\n\n",
+    );
+
     markdown.push_str("```txt\n");
     markdown.push_str("use-example/\n");
     markdown.push_str("├── .cargo/\n");

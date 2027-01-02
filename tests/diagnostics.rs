@@ -607,6 +607,10 @@ fn standalone_root_needs_no_child_scaffolding() -> std::io::Result<()> {
         assert_eq!(preview["files_changed"], 0);
         assert_eq!(fs::read_to_string(&path)?, standalone);
     }
+    json(&root, &["dev", "report"]);
+    let markdown = fs::read_to_string(root.join("rustuse-report.md"))?;
+    assert!(markdown.contains("Structure status: **ok**"));
+    assert!(markdown.contains("standalone root package"));
     fs::remove_file(root.join("src/prelude.rs"))?;
     assert_eq!(count(&inspect(), "missing-facade-prelude"), 1);
     Ok(())
@@ -633,4 +637,19 @@ fn standalone_requires_explicit_unambiguous_evidence() {
         "[package]\nname='use-demo'\n[workspace]\nmembers=[]",
     );
     assert_eq!(count(&inspect(), "missing-child-crates"), 1);
+}
+
+#[test]
+fn standalone_keeps_default_selection_and_orphan_checks() {
+    let project = TempProject::root_with_facade("demo");
+    project.write(
+        "use-demo/Cargo.toml",
+        "[package]\nname='use-demo'\n[workspace]\nmembers=[]\n[workspace.dependencies]\n\
+         use-old={version='1',path='crates/use-old'}",
+    );
+    let root = project.path().join("use-demo");
+    let data = json(&root, &["dev", "inspect"]);
+    assert_eq!(count(&data, "missing-workspace-default-members"), 1);
+    assert_eq!(count(&data, "orphan-workspace-dependency-path"), 1);
+    assert_eq!(count(&data, "missing-standard-workspace-member"), 0);
 }
