@@ -106,12 +106,9 @@ impl FacadeDiagnostics {
     }
 
     pub(crate) fn facade_status(&self) -> FacadeStatus {
-        self.facade
-            .facade_status()
-            .combine(FacadeStatus::from_error_warning_counts(
-                self.error_count(),
-                self.warning_count(),
-            ))
+        self.facade.facade_status(self.manifest.standalone).combine(
+            FacadeStatus::from_error_warning_counts(self.error_count(), self.warning_count()),
+        )
     }
 
     pub(crate) fn error_count(&self) -> usize {
@@ -197,6 +194,10 @@ impl FacadeDiagnostics {
                 "Initialize or restore the facade `.git` repository.",
                 None,
             );
+        }
+
+        if self.manifest.standalone {
+            return;
         }
 
         if !self.facade.has_crates_dir() {

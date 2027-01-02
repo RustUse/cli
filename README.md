@@ -761,6 +761,15 @@ feature gates.
 
 Child crates own behavior. Facades coordinate the public surface.
 
+For a standalone package, the root package name must match the `use-*`
+directory, `[workspace]` must explicitly declare `members = []`, and
+`crates/` must be absent or empty. In this layout RustUse accepts zero
+children without requesting `crates/*` or a workspace dependency table.
+Declared dependencies, default members, the prelude and other repository
+requirements still receive their usual checks. Fleet JSON continues to
+classify this layout as `root-package`. Virtual workspaces and incomplete
+child directories retain the existing diagnostics.
+
 Facade responsibilities commonly include:
 
 - optional child dependencies
