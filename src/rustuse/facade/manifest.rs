@@ -36,6 +36,7 @@ const EXPECTED_WORKSPACE_INHERITED_PACKAGE_FIELDS: &[&str] =
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct FacadeManifestReport {
     pub(crate) facade_name: String,
+    pub(crate) standalone: bool,
     pub(crate) manifests: Vec<ManifestFileReport>,
 }
 
@@ -238,9 +239,19 @@ pub(crate) fn analyze_facade_repository_manifests(facade: &FacadeInfo) -> Facade
         crate_infos.remove(name);
     }
     let names = crate_infos.keys().cloned().collect();
+    let standalone = root.package_name.as_deref() == Some(facade.name.as_str())
+        && facade.name.starts_with("use-")
+        && value
+            .as_ref()
+            .and_then(|m| m.get("workspace"))
+            .and_then(|w| w.get("members"))
+            .and_then(toml::Value::as_array)
+            .is_some_and(Vec::is_empty)
+        && facade.has_no_child_entries();
     let mut categories = None;
     if let Some(manifest) = &value {
-        categories = analyze_workspace_table(manifest, &facade.name, &crate_infos, &mut root);
+        categories =
+            analyze_workspace_table(manifest, standalone, &facade.name, &crate_infos, &mut root);
         if let Some(dependencies) = manifest
             .get("workspace")
             .and_then(|w| w.get("dependencies"))
@@ -289,6 +300,7 @@ pub(crate) fn analyze_facade_repository_manifests(facade: &FacadeInfo) -> Facade
     }
     FacadeManifestReport {
         facade_name: facade.name.clone(),
+        standalone,
         manifests,
     }
 }
@@ -352,6 +364,7 @@ fn inspect_manifest(
 
 fn analyze_workspace_table(
     manifest: &toml::Value,
+    standalone: bool,
     facade_name: &str,
     crate_infos: &BTreeMap<String, CrateManifestInfo>,
     report: &mut ManifestFileReport,
@@ -394,7 +407,9 @@ fn analyze_workspace_table(
         )),
     }
 
-    validate_workspace_members(workspace, report);
+    if !standalone {
+        validate_workspace_members(workspace, report);
+    }
 
     if manifest
         .get("package")
@@ -404,7 +419,9 @@ fn analyze_workspace_table(
         validate_workspace_default_members(workspace, report);
     }
 
-    validate_workspace_dependencies(workspace, crate_infos, report);
+    if !standalone || workspace.contains_key("dependencies") {
+        validate_workspace_dependencies(workspace, crate_infos, report);
+    }
     validate_workspace_lints(workspace, report);
 
     let Some(workspace_package) = workspace.get("package").and_then(toml::Value::as_table) else {

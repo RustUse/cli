@@ -60,7 +60,7 @@ fn detected_shape_status(diagnostics: &FacadeDiagnostics) -> &'static str {
 
     diagnostics
         .facade
-        .facade_status()
+        .facade_status(diagnostics.manifest.standalone)
         .combine(FacadeStatus::from_error_warning_counts(errors, warnings))
         .as_str()
 }

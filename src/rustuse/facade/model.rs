@@ -91,10 +91,29 @@ impl FacadeInfo {
         self.crate_count() > 0
     }
 
-    pub(crate) fn facade_status(&self) -> FacadeStatus {
+    // A missing child manifest can also mean an unfinished or unreadable child.
+    pub(crate) fn has_no_child_entries(&self) -> bool {
+        if self.has_child_crates() {
+            return false;
+        }
+        match self.crates_dir.symlink_metadata() {
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            Ok(meta) => {
+                meta.is_dir()
+                    && self
+                        .crates_dir
+                        .read_dir()
+                        .is_ok_and(|mut entries| entries.next().is_none())
+            },
+        }
+    }
+
+    pub(crate) fn facade_status(&self, standalone: bool) -> FacadeStatus {
         if !self.has_manifest() {
             FacadeStatus::Error
-        } else if !self.has_git() || !self.has_crates_dir() || !self.has_child_crates() {
+        } else if !self.has_git()
+            || (!standalone && (!self.has_crates_dir() || !self.has_child_crates()))
+        {
             FacadeStatus::Warning
         } else {
             FacadeStatus::Ok

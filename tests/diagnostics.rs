@@ -571,3 +571,66 @@ fn empty_selection_does_not_erase_fleet_inventory_warnings() {
     assert_eq!(selected["status"], "ok");
     assert_eq!(selected["overall_status"], "warning");
 }
+
+#[test]
+fn standalone_root_needs_no_child_scaffolding() -> std::io::Result<()> {
+    let project = TempProject::complete_facade();
+    let root = project.path().join("use-quant");
+    let path = root.join("Cargo.toml");
+    let original = fs::read_to_string(&path)?;
+    let mut manifest = original.parse::<toml::Table>().unwrap();
+    let workspace = manifest["workspace"].as_table_mut().unwrap();
+    workspace.insert("members".into(), toml::Value::Array(Vec::new()));
+    workspace.remove("dependencies");
+    manifest.remove("dependencies");
+    manifest.remove("features");
+    let standalone = toml::to_string(&manifest).unwrap();
+    fs::write(&path, &standalone)?;
+    fs::write(root.join("src/prelude.rs"), "// Standalone prelude\n")?;
+
+    // A real child takes precedence over an empty member declaration.
+    let inspect = || json(&root, &["dev", "inspect"]);
+    assert_eq!(count(&inspect(), "missing-standard-workspace-member"), 1);
+    fs::remove_dir_all(root.join("crates/use-math"))?;
+    for empty_dir in [true, false] {
+        if !empty_dir {
+            fs::remove_dir(root.join("crates"))?;
+        }
+        let data = inspect();
+        assert!(issues(&data).is_empty(), "{data}");
+        let check = json(&root, &["ci", "check", "--deny-warnings"]);
+        assert_eq!(check["passed"], true);
+        let fleet = json(project.path(), &["dev", "inspect", "--fleet"]);
+        assert_eq!(fleet["results"][0]["architecture"], "root-package");
+        assert_eq!(fleet["total_issues"], 0);
+        let preview = json(&root, &["dev", "fix", "--all"]);
+        assert_eq!(preview["files_changed"], 0);
+        assert_eq!(fs::read_to_string(&path)?, standalone);
+    }
+    fs::remove_file(root.join("src/prelude.rs"))?;
+    assert_eq!(count(&inspect(), "missing-facade-prelude"), 1);
+    Ok(())
+}
+
+#[test]
+fn standalone_requires_explicit_unambiguous_evidence() {
+    let project = TempProject::root_with_facade("demo");
+    let root = project.path().join("use-demo");
+    let inspect = || json(&root, &["dev", "inspect"]);
+    for package in ["", "[package]\nname='use-other'"] {
+        let text = format!("{package}\n[workspace]\nmembers=[]");
+        project.write("use-demo/Cargo.toml", &text);
+        assert_eq!(count(&inspect(), "missing-child-crates"), 1);
+    }
+    for members in ["", "members=false", "members=['crates/*']"] {
+        let text = format!("[package]\nname='use-demo'\n[workspace]\n{members}");
+        project.write("use-demo/Cargo.toml", &text);
+        assert_eq!(count(&inspect(), "missing-child-crates"), 1);
+    }
+    project.create_dir("use-demo/crates/unfinished");
+    project.write(
+        "use-demo/Cargo.toml",
+        "[package]\nname='use-demo'\n[workspace]\nmembers=[]",
+    );
+    assert_eq!(count(&inspect(), "missing-child-crates"), 1);
+}
